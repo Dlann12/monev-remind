@@ -4,15 +4,22 @@ import { VitePWA } from 'vite-plugin-pwa'
 import { fileURLToPath, URL } from 'node:url'
 
 export default defineConfig({
-  base: './',
+  base: process.env.VERCEL ? '/' : './',
   clearScreen: false,
   plugins: [
     vue(),
     VitePWA({
       registerType: 'autoUpdate',
       manifestFilename: 'manifest.webmanifest',
-      includeAssets: ['app-logo.png', 'sounds/reminder.mp3'],
+      includeAssets: [
+        'app-logo.png',
+        'pwa-192x192.png',
+        'pwa-512x512.png',
+        'pwa-maskable-512x512.png',
+        'sounds/reminder.mp3'
+      ],
       manifest: {
+        id: './',
         name: 'MagangHub Auto-Reminder • Kemnaker RI',
         short_name: 'MagangHub Reminder',
         description: 'Pengingat dan Auto-Isi Monev Harian MagangHub Kemnaker RI',
@@ -24,26 +31,29 @@ export default defineConfig({
         scope: './',
         icons: [
           {
-            src: 'app-logo.png',
+            src: 'pwa-192x192.png',
             sizes: '192x192',
-            type: 'image/png'
+            type: 'image/png',
+            purpose: 'any'
           },
           {
-            src: 'app-logo.png',
-            sizes: '512x512',
-            type: 'image/png'
-          },
-          {
-            src: 'app-logo.png',
+            src: 'pwa-512x512.png',
             sizes: '512x512',
             type: 'image/png',
-            purpose: 'any maskable'
+            purpose: 'any'
+          },
+          {
+            src: 'pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable'
           }
         ]
       },
       workbox: {
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,woff,mp3}']
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,woff,mp3}'],
+        navigateFallbackDenylist: [/^\/api\//, /^\/monev-api\//, /\.php$/]
       }
     })
   ],

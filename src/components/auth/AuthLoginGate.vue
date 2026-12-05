@@ -212,7 +212,7 @@ function submitToken() {
       >
         <div class="flex items-center justify-between gap-2">
           <h2 class="font-title-md text-title-md text-on-surface">
-            {{ isExtension ? '2. Hubungkan Sesi Ekstensi' : '2. Sinkronisasi Sesi di Browser Laptop' }}
+            {{ isExtension ? '2. Hubungkan Sesi Ekstensi' : '2. Sinkronisasi Sesi di Browser Web' }}
           </h2>
           <button
             type="button"
@@ -252,7 +252,7 @@ function submitToken() {
         </div>
 
         <p class="font-body-sm text-body-sm text-on-surface-variant">
-          Setelah login di tab <code>monev.maganghub.kemnaker.go.id</code>, salin token sesi lewat DevTools Console (khusus pratinjau browser laptop):
+          Setelah login di tab <code>monev.maganghub.kemnaker.go.id</code>, salin token sesi lewat DevTools Console (browser laptop/PC):
           <code class="block bg-surface-container-low rounded-lg px-2.5 py-1.5 mt-1.5 text-[11px] text-primary break-all">
             {{ snippet }}
           </code>

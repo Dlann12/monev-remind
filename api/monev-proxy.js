@@ -3,10 +3,12 @@
  * Forwards requests to Kemnaker with Origin and Referer headers to bypass CORS.
  */
 
+const KEMNAKER_API_ORIGIN = 'https://monev-api.maganghub.kemnaker.go.id'
+const KEMNAKER_API_BASE = `${KEMNAKER_API_ORIGIN}/api/v1`
+
 export default async function handler(req, res) {
-  // Handle CORS preflight
   res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept')
 
   if (req.method === 'OPTIONS') {
@@ -15,18 +17,32 @@ export default async function handler(req, res) {
 
   try {
     const rawPath = req.query.path || ''
-    const cleanPath = Array.isArray(rawPath) ? rawPath.join('/') : rawPath.replace(/^\//, '')
-    const targetUrl = new URL(`https://monev-api.maganghub.kemnaker.go.id/api/v1/${cleanPath}`)
+    const joinedPath = Array.isArray(rawPath) ? rawPath.join('/') : String(rawPath)
+    const cleanPath = joinedPath.replace(/^\/+/, '')
 
-    // Forward query params (excluding the proxy route param 'path')
+    if (!cleanPath || cleanPath.includes('..')) {
+      return res.status(400).json({ error: 'Invalid API endpoint path' })
+    }
+
+    const targetUrl = new URL(`${KEMNAKER_API_BASE}/${cleanPath}`)
+    if (targetUrl.origin !== KEMNAKER_API_ORIGIN) {
+      return res.status(400).json({ error: 'Disallowed target origin' })
+    }
+
+    // Forward query params (excluding the rewrite param 'path')
     for (const [key, val] of Object.entries(req.query)) {
-      if (key !== 'path') {
+      if (key === 'path' || val === undefined) continue
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          targetUrl.searchParams.append(key, String(item))
+        }
+      } else {
         targetUrl.searchParams.set(key, String(val))
       }
     }
 
     const headers = {
-      Accept: 'application/json',
+      Accept: req.headers.accept || 'application/json',
       Origin: 'https://monev.maganghub.kemnaker.go.id',
       Referer: 'https://monev.maganghub.kemnaker.go.id/'
     }
@@ -43,24 +59,30 @@ export default async function handler(req, res) {
       headers
     }
 
-    if (!['GET', 'HEAD'].includes(req.method) && req.body) {
+    if (!['GET', 'HEAD'].includes(req.method) && req.body !== undefined && req.body !== null) {
       fetchOptions.body =
-        typeof req.body === 'string' ? req.body : JSON.stringify(req.body)
+        typeof req.body === 'string' || Buffer.isBuffer(req.body)
+          ? req.body
+          : JSON.stringify(req.body)
     }
 
     const kemnakerRes = await fetch(targetUrl.toString(), fetchOptions)
-    const contentType = kemnakerRes.headers.get('content-type') || 'application/json'
 
+    if (kemnakerRes.status === 204 || kemnakerRes.status === 304) {
+      return res.status(kemnakerRes.status).end()
+    }
+
+    const contentType = kemnakerRes.headers.get('content-type') || 'application/json'
     res.status(kemnakerRes.status)
     res.setHeader('Content-Type', contentType)
 
     if (contentType.includes('application/json')) {
       const data = await kemnakerRes.json().catch(() => ({}))
       return res.json(data)
-    } else {
-      const text = await kemnakerRes.text()
-      return res.send(text)
     }
+
+    const text = await kemnakerRes.text()
+    return res.send(text)
   } catch (err) {
     return res.status(502).json({
       error: 'Proxy Error',

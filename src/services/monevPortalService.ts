@@ -95,7 +95,12 @@ export function getMonevApiUrl(endpoint: string): string {
   if (isBrowserExtension()) {
     return `https://monev-api.maganghub.kemnaker.go.id/api/v1${clean}`
   }
-  return `/monev-api${clean}`
+  const base =
+    typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
+      ? import.meta.env.BASE_URL
+      : '/'
+  const prefix = base === './' ? './monev-api' : '/monev-api'
+  return `${prefix}${clean}`
 }
 
 export const MONEV_MIN_CHARS = 100
@@ -937,7 +942,7 @@ async function runSingleCheck(
   } catch {
     return {
       outcome: 'unavailable',
-      note: 'Gagal menghubungi API MagangHub Kemnaker (periksa koneksi internet atau jalankan via vite dev).',
+      note: 'Gagal menghubungi API MagangHub Kemnaker. Periksa koneksi internet Anda lalu coba lagi.',
       checkedAt
     }
   }

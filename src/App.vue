@@ -15,6 +15,7 @@ import UpdatePromptModal from '@/components/modals/UpdatePromptModal.vue'
 import CustomNotificationModal from '@/components/modals/CustomNotificationModal.vue'
 import { useMagangStore } from '@/composables/useMagangStore'
 import { useReminderEngine } from '@/composables/useReminderEngine'
+import { isNativePlatform } from '@/services/capacitorBridge'
 import { checkForAppUpdate, type AppUpdateInfo } from '@/services/updateService'
 import type { LatestDailyLogDraft } from '@/services/monevPortalService'
 import type { AlarmRule, AppTab } from '@/types/app'
@@ -67,8 +68,10 @@ async function handleCheckForUpdate(manual = false) {
 }
 
 onMounted(() => {
-  // Check for app update in the background when app loads
-  handleCheckForUpdate(false)
+  // Auto-check APK update only inside native Android app; web/PWA updates automatically via service worker
+  if (isNativePlatform()) {
+    handleCheckForUpdate(false)
+  }
 })
 
 async function handleSyncNow() {
