@@ -1,8 +1,15 @@
 /**
  * Vercel Cron Job — Auto-Fill Monev Pukul 23:00 WIB
  * Berjalan otomatis sesuai jadwal di vercel.json (Setiap hari pukul 16:00 UTC = 23:00 WIB).
- * Status hari libur / akhir pekan dicek per akun melalui API resmi Kemnaker.
+ * Menggabungkan akun statis di Environment Variables + peserta opt-in di database Supabase.
  */
+
+import {
+  decryptToken,
+  getSupabaseConfig,
+  listActiveCloudSubscriptions,
+  updateCloudSubscriptionRunStatus
+} from './_lib/supabaseCloud.js'
 
 const KEMNAKER_API_BASE = 'https://monev-api.maganghub.kemnaker.go.id/api/v1'
 const MONEV_MIN_CHARS = 100
@@ -42,6 +49,12 @@ function getMonthStartsFromDateKey(todayKey) {
   const prevMon = month === 1 ? 12 : month - 1
   const prevMonth = `${prevYear}-${String(prevMon).padStart(2, '0')}-01`
   return { curMonth, prevMonth }
+}
+
+function getWibIsoWeekday(todayKey) {
+  const dt = new Date(`${todayKey}T12:00:00Z`)
+  const day = dt.getUTCDay()
+  return day === 0 ? 7 : day
 }
 
 async function fetchLatestDailyLog(userId, todayKey, headers) {
@@ -91,13 +104,21 @@ async function sendTelegramAlert(botToken, chatId, message) {
   }
 }
 
-async function processAccount(acc, todayKey, globalBotToken) {
+async function processAccount(acc, todayKey, wibWeekday, globalBotToken) {
   const token = (acc.token || '').replace(/^Bearer\s+/i, '').trim()
   const name = acc.name || 'Peserta'
   const chatId = acc.telegramChatId || process.env.TELEGRAM_CHAT_ID
 
   if (!token) {
     return { name, status: 'skipped', reason: 'Token kosong' }
+  }
+
+  if (acc.holidayOverrideDate && acc.holidayOverrideDate === todayKey) {
+    return { name, status: 'off_day', note: 'Mode Libur Hari Ini aktif di pengaturan peserta' }
+  }
+
+  if (Array.isArray(acc.workDays) && acc.workDays.length > 0 && !acc.workDays.includes(wibWeekday)) {
+    return { name, status: 'off_day', note: 'Bukan hari kerja aktif di jadwal peserta' }
   }
 
   const headers = {
@@ -113,9 +134,9 @@ async function processAccount(acc, todayKey, globalBotToken) {
       await sendTelegramAlert(
         globalBotToken,
         chatId,
-        `⚠️ <b>Auto-Monev 23:00 Gagal untuk ${name}</b>\nSesi MagangHub Anda berakhir. Silakan login ulang dan perbarui token.`
+        `⚠️ <b>Auto-Monev 23:00 Gagal untuk ${name}</b>\nSesi MagangHub Anda berakhir. Silakan login ulang di aplikasi/PWA dan aktifkan kembali Auto-Isi Cloud.`
       )
-      return { name, status: 'session_expired' }
+      return { name, status: 'session_expired', note: 'Sesi MagangHub habis' }
     }
 
     if (!homeRes.ok) {
@@ -186,51 +207,143 @@ async function processAccount(acc, todayKey, globalBotToken) {
 
 export default async function handler(req, res) {
   const cronSecret = process.env.CRON_SECRET
+  if (process.env.VERCEL && !cronSecret) {
+    return res.status(401).json({
+      error: 'CRON_SECRET belum diatur di Vercel Environment Variables.'
+    })
+  }
   if (cronSecret && req.headers.authorization !== `Bearer ${cronSecret}`) {
     return res.status(401).json({ error: 'Unauthorized: Invalid CRON_SECRET' })
   }
 
-  let accounts = []
-  if (process.env.MONEV_ACCOUNTS) {
-    try {
-      const parsed = JSON.parse(process.env.MONEV_ACCOUNTS)
-      if (Array.isArray(parsed)) accounts = parsed
-    } catch {
-      console.warn('Gagal parse MONEV_ACCOUNTS JSON')
-    }
-  }
-
-  if (accounts.length === 0 && process.env.MONEV_ACCESS_TOKEN) {
-    accounts.push({
-      name: 'Peserta',
-      token: process.env.MONEV_ACCESS_TOKEN,
-      telegramChatId: process.env.TELEGRAM_CHAT_ID
-    })
-  }
-
-  if (accounts.length === 0) {
-    return res.status(200).json({
-      message:
-        'Tidak ada akun yang dikonfigurasi di Environment Variables (MONEV_ACCOUNTS / MONEV_ACCESS_TOKEN).'
-    })
-  }
-
-  const globalBotToken = process.env.TELEGRAM_BOT_TOKEN
   const todayKey = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Jakarta',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit'
   }).format(new Date())
+  const wibWeekday = getWibIsoWeekday(todayKey)
+  const globalBotToken = process.env.TELEGRAM_BOT_TOKEN
 
-  const results = await Promise.all(
-    accounts.map((acc) => processAccount(acc, todayKey, globalBotToken))
-  )
+  const accounts = []
+  const seenTokens = new Set()
+
+  if (process.env.MONEV_ACCOUNTS) {
+    try {
+      const parsed = JSON.parse(process.env.MONEV_ACCOUNTS)
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          const clean = String(item?.token || '').replace(/^Bearer\s+/i, '').trim()
+          if (clean && !seenTokens.has(clean)) {
+            seenTokens.add(clean)
+            accounts.push({ ...item, token: clean, source: 'env' })
+          }
+        }
+      }
+    } catch {
+      console.warn('Gagal parse MONEV_ACCOUNTS JSON')
+    }
+  }
+
+  if (accounts.length === 0 && process.env.MONEV_ACCESS_TOKEN) {
+    const clean = String(process.env.MONEV_ACCESS_TOKEN).replace(/^Bearer\s+/i, '').trim()
+    if (clean) {
+      seenTokens.add(clean)
+      accounts.push({
+        name: 'Peserta',
+        token: clean,
+        telegramChatId: process.env.TELEGRAM_CHAT_ID,
+        source: 'env'
+      })
+    }
+  }
+
+  const supabaseCfg = getSupabaseConfig()
+  const preFailures = []
+
+  if (supabaseCfg.isConfigured) {
+    try {
+      const rows = await listActiveCloudSubscriptions()
+      for (const row of rows) {
+        if (
+          row.last_run_date === todayKey &&
+          (row.last_status === 'submitted' || row.last_status === 'already_filled')
+        ) {
+          continue
+        }
+        try {
+          const plainToken = decryptToken(row.encrypted_token, supabaseCfg.encryptionSecret)
+            .replace(/^Bearer\s+/i, '')
+            .trim()
+          if (!plainToken || seenTokens.has(plainToken)) continue
+          seenTokens.add(plainToken)
+          accounts.push({
+            source: 'supabase',
+            portalUserId: row.portal_user_id,
+            name: row.participant_name || 'Peserta PWA',
+            token: plainToken,
+            telegramChatId: row.telegram_chat_id || undefined,
+            workDays: Array.isArray(row.work_days) ? row.work_days : undefined,
+            holidayOverrideDate: row.holiday_override_date || undefined
+          })
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Gagal dekripsi token'
+          preFailures.push({
+            name: row.participant_name || row.portal_user_id,
+            status: 'error',
+            error: errMsg
+          })
+          await updateCloudSubscriptionRunStatus(row.portal_user_id, {
+            enabled: false,
+            last_status: 'error',
+            last_run_date: todayKey,
+            last_error: errMsg
+          })
+        }
+      }
+    } catch (err) {
+      preFailures.push({
+        name: 'supabase_fetch',
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err)
+      })
+    }
+  }
+
+  if (accounts.length === 0 && preFailures.length === 0) {
+    return res.status(200).json({
+      message: 'Tidak ada akun Env maupun peserta aktif Cloud Auto-Fill untuk diproses.'
+    })
+  }
+
+  const BATCH_SIZE = 10
+  const processed = []
+  for (let i = 0; i < accounts.length; i += BATCH_SIZE) {
+    const batch = accounts.slice(i, i + BATCH_SIZE)
+    const batchResults = await Promise.all(
+      batch.map(async (acc) => {
+        const result = await processAccount(acc, todayKey, wibWeekday, globalBotToken)
+        if (acc.source === 'supabase' && acc.portalUserId) {
+          const isFailure = result.status === 'error' || result.status === 'session_expired'
+          await updateCloudSubscriptionRunStatus(acc.portalUserId, {
+            last_status: result.status,
+            last_run_date: todayKey,
+            last_error: isFailure ? result.error || result.note || 'Gagal diproses' : null,
+            ...(result.status === 'session_expired' ? { enabled: false } : {})
+          })
+        }
+        return result
+      })
+    )
+    processed.push(...batchResults)
+  }
+
+  const results = [...preFailures, ...processed]
 
   return res.status(200).json({
     success: true,
     executionTimeWIB: `${todayKey} 23:00`,
-    totalAccounts: accounts.length,
+    totalAccounts: results.length,
     results
   })
 }

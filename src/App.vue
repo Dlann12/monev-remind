@@ -133,6 +133,13 @@ async function handleTestAlarm() {
   }
   showToast('Alarm pengingat Monev dipicu!')
 }
+
+async function handleToggleCloudAutofill(enabled: boolean) {
+  const res = await store.toggleCloudAutofill(enabled)
+  if (res.message) {
+    showToast(res.message)
+  }
+}
 </script>
 
 <template>
@@ -198,6 +205,7 @@ async function handleTestAlarm() {
           :schedule="store.schedule.value"
           :alarms="store.alarms.value"
           :profile="store.profile.value"
+          :cloud-state="store.cloudState.value"
           :is-holiday-today="
             store.todayRecord.value.isHolidayOverride ||
             store.todayRecord.value.status === 'libur'
@@ -210,6 +218,7 @@ async function handleTestAlarm() {
           @toggle-holiday-today="store.toggleHolidayToday()"
           @test-alarm="handleTestAlarm"
           @update-profile="store.updateProfile($event)"
+          @toggle-cloud-autofill="handleToggleCloudAutofill"
           @check-update="handleCheckForUpdate(true)"
         />
 
