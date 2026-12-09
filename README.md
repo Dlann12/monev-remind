@@ -91,6 +91,9 @@ flowchart LR
 .
 ├── .github/workflows/
 │   └── build-android.yml        # Pipeline CI build app-debug.apk otomatis
+├── api/
+│   ├── cron-monev.js            # Serverless cron job auto-isi Monev di Vercel
+│   └── monev-proxy.js           # Serverless proxy API portal Monev di Vercel
 ├── public/
 │   ├── app-logo.png             # Favicon & logo header/login web
 │   └── sounds/reminder.mp3      # Audio pengingat web/WebView
@@ -99,6 +102,7 @@ flowchart LR
 │   ├── raw/reminder_sound.mp3   # Audio notifikasi native Android
 │   └── splash_logo.png          # Logo splash screen Android
 ├── scripts/
+│   ├── build-extension.mjs      # Script build ekstensi browser
 │   └── patch-android.mjs        # Patch manifest, permissions, Java plugin, audio & ikon
 ├── src/
 │   ├── assets/main.css          # Import font offline, ikon, & layer Tailwind
@@ -124,6 +128,7 @@ flowchart LR
 │       └── dateTime.ts          # Helper jadwal, hari kerja, libur nasional, catch-up, auto-fill
 ├── capacitor.config.ts
 ├── tailwind.config.js
+├── vercel.json                  # Konfigurasi deployment & cron Vercel
 └── vite.config.ts
 ```
 
