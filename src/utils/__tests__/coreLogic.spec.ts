@@ -641,6 +641,20 @@ describe('Offline Monev Auto-Generator', () => {
 
       expect(
         isAndroidAppRelease({
+          tag_name: 'v1.3.2',
+          name: 'MagangHub Reminder v1.3.2',
+          body: 'Rilis **MagangHub Reminder v1.3.2**.\n\nPerubahan utama: Merge pull request #3 from Dlann12/feat/vercel-pwa-support',
+          assets: [
+            {
+              name: 'MagangHub-Reminder.apk',
+              browser_download_url: 'https://example.com/app.apk'
+            }
+          ]
+        })
+      ).toBe(false)
+
+      expect(
+        isAndroidAppRelease({
           tag_name: 'v1.5.0',
           name: 'MagangHub Reminder v1.5.0',
           body: 'Perubahan utama: feat: tambah dukungan API model AI untuk auto-isi Monev',

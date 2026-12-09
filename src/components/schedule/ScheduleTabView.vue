@@ -71,6 +71,7 @@ const aiApiKey = shallowRef(props.profile.aiConfig?.apiKey ?? '')
 const aiBaseUrl = shallowRef(props.profile.aiConfig?.baseUrl ?? '')
 const aiModel = shallowRef(props.profile.aiConfig?.model ?? '')
 const aiCustomPrompt = shallowRef(props.profile.aiConfig?.customPrompt ?? '')
+const isCustomModelManual = shallowRef(false)
 const showAiKey = shallowRef(false)
 const isTestingAi = shallowRef(false)
 const aiStatusMsg = shallowRef('')
@@ -79,13 +80,43 @@ const aiStatusError = shallowRef(false)
 const selectedAiPreset = computed(() => getAiProviderPreset(aiProvider.value))
 const isProfileAiActive = computed(() => isAiConfigReady(props.profile.aiConfig))
 
+// Detect if initially saved model is outside the preset dropdown list
+const initialPreset = getAiProviderPreset(aiProvider.value)
+if (
+  aiModel.value &&
+  initialPreset.models.length > 0 &&
+  !initialPreset.models.some((m) => m.id === aiModel.value)
+) {
+  isCustomModelManual.value = true
+}
+
+const aiModelSelectValue = computed(() => {
+  if (isCustomModelManual.value) return '__custom__'
+  const preset = selectedAiPreset.value
+  if (preset.models.some((m) => m.id === aiModel.value)) {
+    return aiModel.value
+  }
+  return preset.defaultModel
+})
+
 function handleAiProviderChange(nextProvider: AiProviderType) {
   aiProvider.value = nextProvider
   const preset = getAiProviderPreset(nextProvider)
   aiBaseUrl.value = preset.defaultBaseUrl
   aiModel.value = preset.defaultModel
+  isCustomModelManual.value = false
   aiStatusMsg.value = ''
   aiStatusError.value = false
+}
+
+function handleAiModelSelectChange(value: string) {
+  if (value === '__custom__') {
+    isCustomModelManual.value = true
+    aiModel.value = ''
+  } else {
+    isCustomModelManual.value = false
+    aiModel.value = value
+  }
 }
 
 function buildCurrentAiConfig() {
@@ -624,18 +655,37 @@ function saveTelegramConfig() {
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
+            <div :class="aiProvider !== 'custom' ? 'sm:col-span-2' : ''">
               <label
-                for="ai-model-name"
+                for="ai-model-select"
                 class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
               >
-                Nama Model
+                Pilih Model
               </label>
+              <select
+                v-if="selectedAiPreset.models.length > 0"
+                id="ai-model-select"
+                :value="aiModelSelectValue"
+                class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary/40"
+                @change="handleAiModelSelectChange(($event.target as HTMLSelectElement).value)"
+              >
+                <option
+                  v-for="m in selectedAiPreset.models"
+                  :key="m.id"
+                  :value="m.id"
+                >
+                  {{ m.label }}
+                </option>
+                <option value="__custom__">Model lainnya (ketik manual)...</option>
+              </select>
+
               <input
+                v-if="selectedAiPreset.models.length === 0 || isCustomModelManual"
                 id="ai-model-name"
                 v-model="aiModel"
                 type="text"
                 :placeholder="selectedAiPreset.modelPlaceholder"
+                :class="selectedAiPreset.models.length > 0 ? 'mt-2' : ''"
                 class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
               />
             </div>
@@ -756,8 +806,11 @@ function saveTelegramConfig() {
       </div>
     </div>
 
-    <!-- App Version & In-App Update Check -->
-    <div class="bg-surface-container-lowest rounded-xl p-space-md shadow-sm space-y-3">
+    <!-- App Version & In-App Update Check (Android Native Only) -->
+    <div
+      v-if="isNative"
+      class="bg-surface-container-lowest rounded-xl p-space-md shadow-sm space-y-3"
+    >
       <div class="flex items-start justify-between gap-2">
         <div>
           <h3 class="font-title-md text-title-md text-on-surface flex items-center gap-2">

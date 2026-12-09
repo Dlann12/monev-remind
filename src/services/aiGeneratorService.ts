@@ -6,6 +6,11 @@ import {
 import type { AiModelConfig, AiProviderType } from '@/types/app'
 import type { MonevActivityCategory } from '@/utils/monevGenerator'
 
+export interface AiModelOption {
+  id: string
+  label: string
+}
+
 export interface AiProviderPreset {
   id: AiProviderType
   label: string
@@ -14,6 +19,7 @@ export interface AiProviderPreset {
   defaultModel: string
   modelPlaceholder: string
   requiresApiKey: boolean
+  models: ReadonlyArray<AiModelOption>
 }
 
 export const AI_PROVIDER_PRESETS: ReadonlyArray<AiProviderPreset> = [
@@ -24,16 +30,23 @@ export const AI_PROVIDER_PRESETS: ReadonlyArray<AiProviderPreset> = [
     defaultBaseUrl: '',
     defaultModel: '',
     modelPlaceholder: '',
-    requiresApiKey: false
+    requiresApiKey: false,
+    models: []
   },
   {
     id: 'gemini',
     label: 'Google Gemini',
-    description: 'Google AI Studio API (Gemini 2.5 Flash / 2.0 Flash).',
+    description: 'Google AI Studio API (Gemini 2.5 Flash / Pro).',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     defaultModel: 'gemini-2.5-flash',
     modelPlaceholder: 'gemini-2.5-flash',
-    requiresApiKey: true
+    requiresApiKey: true,
+    models: [
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Rekomendasi)' },
+      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Ringan)' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Akurat)' },
+      { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' }
+    ]
   },
   {
     id: 'openai',
@@ -42,16 +55,28 @@ export const AI_PROVIDER_PRESETS: ReadonlyArray<AiProviderPreset> = [
     defaultBaseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4o-mini',
     modelPlaceholder: 'gpt-4o-mini',
-    requiresApiKey: true
+    requiresApiKey: true,
+    models: [
+      { id: 'gpt-4o-mini', label: 'GPT-4o Mini (Rekomendasi)' },
+      { id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini' },
+      { id: 'gpt-4.1-nano', label: 'GPT-4.1 Nano (Hemat)' },
+      { id: 'gpt-4o', label: 'GPT-4o' }
+    ]
   },
   {
     id: 'groq',
     label: 'Groq',
-    description: 'Inferensi super cepat (Llama 3.3 70B, Mixtral, dll).',
+    description: 'Inferensi super cepat (Llama 3.3 70B, Llama 3.1 8B, dll).',
     defaultBaseUrl: 'https://api.groq.com/openai/v1',
     defaultModel: 'llama-3.3-70b-versatile',
     modelPlaceholder: 'llama-3.3-70b-versatile',
-    requiresApiKey: true
+    requiresApiKey: true,
+    models: [
+      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile (Rekomendasi)' },
+      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant (Super Cepat)' },
+      { id: 'gemma2-9b-it', label: 'Gemma 2 9B IT' },
+      { id: 'mixtral-8x7b-32768', label: 'Mixtral 8x7B' }
+    ]
   },
   {
     id: 'openrouter',
@@ -60,7 +85,14 @@ export const AI_PROVIDER_PRESETS: ReadonlyArray<AiProviderPreset> = [
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
     defaultModel: 'google/gemini-2.0-flash-exp:free',
     modelPlaceholder: 'google/gemini-2.0-flash-exp:free',
-    requiresApiKey: true
+    requiresApiKey: true,
+    models: [
+      { id: 'google/gemini-2.0-flash-exp:free', label: 'Gemini 2.0 Flash (Free)' },
+      { id: 'meta-llama/llama-3.3-70b-instruct:free', label: 'Llama 3.3 70B (Free)' },
+      { id: 'deepseek/deepseek-chat-v3-0324:free', label: 'DeepSeek V3 (Free)' },
+      { id: 'openai/gpt-4o-mini', label: 'OpenAI GPT-4o Mini' },
+      { id: 'anthropic/claude-3.5-haiku', label: 'Claude 3.5 Haiku' }
+    ]
   },
   {
     id: 'deepseek',
@@ -69,7 +101,11 @@ export const AI_PROVIDER_PRESETS: ReadonlyArray<AiProviderPreset> = [
     defaultBaseUrl: 'https://api.deepseek.com/v1',
     defaultModel: 'deepseek-chat',
     modelPlaceholder: 'deepseek-chat',
-    requiresApiKey: true
+    requiresApiKey: true,
+    models: [
+      { id: 'deepseek-chat', label: 'DeepSeek Chat (V3)' },
+      { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner (R1)' }
+    ]
   },
   {
     id: 'custom',
@@ -78,7 +114,8 @@ export const AI_PROVIDER_PRESETS: ReadonlyArray<AiProviderPreset> = [
     defaultBaseUrl: '',
     defaultModel: '',
     modelPlaceholder: 'nama-model-anda (mis. qwen2.5:7b)',
-    requiresApiKey: false
+    requiresApiKey: false,
+    models: []
   }
 ]
 
