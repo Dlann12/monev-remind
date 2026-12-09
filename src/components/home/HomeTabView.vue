@@ -8,6 +8,7 @@ import type {
   ScheduleConfig
 } from '@/types/app'
 import CatchUpAlertBanner from './CatchUpAlertBanner.vue'
+import CommunityStatsCard from './CommunityStatsCard.vue'
 import ComplianceSummaryCard from './ComplianceSummaryCard.vue'
 import HeroCountdownCard from './HeroCountdownCard.vue'
 import ProfileBanner from './ProfileBanner.vue'
@@ -117,5 +118,7 @@ const targetTimeLabel = computed(() => {
       :target-time-label="targetTimeLabel"
       @open-history="emit('navigateTab', 'riwayat')"
     />
+
+    <CommunityStatsCard />
   </div>
 </template>

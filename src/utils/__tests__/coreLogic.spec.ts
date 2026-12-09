@@ -43,6 +43,7 @@ import {
   validateAiBaseUrl
 } from '@/services/aiGeneratorService'
 import { escapeTelegramHtml } from '@/services/telegramService'
+import { aggregateReleaseDownloads } from '@/services/communityStatsService'
 
 describe('Workday, holiday, 17:00 catch-up, and 23:00 auto-fill logic', () => {
   it('marks Monday-Friday as active workdays when not a holiday', () => {
@@ -848,6 +849,38 @@ describe('Offline Monev Auto-Generator', () => {
       expect(escapeTelegramHtml('<script>alert("x")</script> & <b>hi</b>')).toBe(
         '&lt;script&gt;alert("x")&lt;/script&gt; &amp; &lt;b&gt;hi&lt;/b&gt;'
       )
+    })
+  })
+
+  describe('Community stats release download aggregation', () => {
+    it('sums APK download counts across non-draft releases', () => {
+      const agg = aggregateReleaseDownloads([
+        {
+          tag_name: 'v1.4.4',
+          draft: false,
+          prerelease: false,
+          assets: [
+            { name: 'MagangHub-Reminder.apk', download_count: 12 },
+            { name: 'notes.txt', download_count: 99 }
+          ]
+        },
+        {
+          tag_name: 'v1.4.3',
+          draft: false,
+          prerelease: false,
+          assets: [{ name: 'MagangHub-Reminder.apk', download_count: 8 }]
+        },
+        {
+          tag_name: 'v1.5.0-beta',
+          draft: false,
+          prerelease: true,
+          assets: [{ name: 'MagangHub-Reminder.apk', download_count: 50 }]
+        }
+      ])
+
+      expect(agg.totalDownloads).toBe(20)
+      expect(agg.totalReleases).toBe(2)
+      expect(agg.latestTag).toBe('v1.4.4')
     })
   })
 
