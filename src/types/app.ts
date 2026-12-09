@@ -8,6 +8,23 @@ export type AlarmKind = 'primary' | 'snooze'
 
 export type AlarmSoundType = 'voice' | 'chime' | 'bell' | 'system' | 'silent'
 
+export type AiProviderType =
+  | 'offline'
+  | 'gemini'
+  | 'openai'
+  | 'groq'
+  | 'openrouter'
+  | 'deepseek'
+  | 'custom'
+
+export interface AiModelConfig {
+  provider: AiProviderType
+  apiKey: string
+  baseUrl: string
+  model: string
+  customPrompt?: string
+}
+
 export type PortalSyncState =
   | 'disconnected'
   | 'connected'
@@ -32,6 +49,7 @@ export interface InternProfile {
   lastPortalSyncAt: string | null
   lastPortalSyncNote: string
   portalAccessToken: string
+  aiConfig?: AiModelConfig
 }
 
 export interface ScheduleConfig {

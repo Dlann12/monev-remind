@@ -29,7 +29,16 @@ import {
   detectMonevCategory,
   generateMonevFromShortActivity
 } from '@/utils/monevGenerator'
-import { checkForAppUpdate, isNewerVersion } from '@/services/updateService'
+import {
+  checkForAppUpdate,
+  isAndroidAppRelease,
+  isNewerVersion
+} from '@/services/updateService'
+import {
+  generateMonevWithAi,
+  isAiConfigReady,
+  parseAiMonevJson
+} from '@/services/aiGeneratorService'
 
 describe('Workday, holiday, 17:00 catch-up, and 23:00 auto-fill logic', () => {
   it('marks Monday-Friday as active workdays when not a holiday', () => {
@@ -556,27 +565,180 @@ describe('Offline Monev Auto-Generator', () => {
     it('parses GitHub release API and detects available updates', async () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({
-          tag_name: 'v1.4.0',
-          name: 'MagangHub Reminder v1.4.0',
-          body: 'Fitur pembaruan otomatis',
-          published_at: '2026-11-21T10:00:00Z',
+        json: async () => [
+          {
+            tag_name: 'ext-v2.0.0',
+            name: 'Browser Extension v2.0.0',
+            body: 'Update khusus extension browser',
+            published_at: '2026-12-09T10:00:00Z',
+            assets: []
+          },
+          {
+            tag_name: 'v1.5.0',
+            name: 'MagangHub Reminder v1.5.0',
+            body: 'Perubahan utama: feat: tambah fitur baru Android APK',
+            published_at: '2026-12-08T10:00:00Z',
+            assets: [
+              {
+                name: 'MagangHub-Reminder.apk',
+                browser_download_url:
+                  'https://github.com/Dlann12/monev-remind/releases/download/v1.5.0/MagangHub-Reminder.apk'
+              }
+            ]
+          }
+        ]
+      })
+      vi.stubGlobal('fetch', mockFetch)
+
+      const result = await checkForAppUpdate()
+      expect(result.hasUpdate).toBe(true)
+      expect(result.latestVersion).toBe('1.5.0')
+      expect(result.downloadUrl).toContain('MagangHub-Reminder.apk')
+    })
+
+    it('skips non-app releases (extension-only, vercel-only, or no APK asset)', () => {
+      expect(
+        isAndroidAppRelease({
+          tag_name: 'v1.4.1',
+          name: 'MagangHub Reminder v1.4.1',
+          body: 'Perubahan utama: feat: add Vercel cloud deployment and browser extension support',
           assets: [
             {
               name: 'MagangHub-Reminder.apk',
-              browser_download_url:
-                'https://github.com/Dlann12/monev-remind/releases/download/v1.4.0/MagangHub-Reminder.apk'
+              browser_download_url: 'https://example.com/app.apk'
+            }
+          ]
+        })
+      ).toBe(false)
+
+      expect(
+        isAndroidAppRelease({
+          tag_name: 'ext-v1.5.0',
+          name: 'Extension v1.5.0',
+          body: 'Extension release',
+          assets: [
+            {
+              name: 'extension.zip',
+              browser_download_url: 'https://example.com/ext.zip'
+            }
+          ]
+        })
+      ).toBe(false)
+
+      expect(
+        isAndroidAppRelease({
+          tag_name: 'v1.5.0',
+          name: 'MagangHub Reminder v1.5.0',
+          body: 'Perubahan utama: feat: custom AI model untuk Auto-Generate [skip-app-update]',
+          assets: [
+            {
+              name: 'MagangHub-Reminder.apk',
+              browser_download_url: 'https://example.com/app.apk'
+            }
+          ]
+        })
+      ).toBe(false)
+
+      expect(
+        isAndroidAppRelease({
+          tag_name: 'v1.5.0',
+          name: 'MagangHub Reminder v1.5.0',
+          body: 'Perubahan utama: feat: tambah dukungan API model AI untuk auto-isi Monev',
+          assets: [
+            {
+              name: 'MagangHub-Reminder.apk',
+              browser_download_url: 'https://example.com/app.apk'
+            }
+          ]
+        })
+      ).toBe(true)
+    })
+  })
+
+  describe('Custom AI Model API generator service', () => {
+    it('validates AI config readiness across providers', () => {
+      expect(
+        isAiConfigReady({
+          provider: 'offline',
+          apiKey: '',
+          baseUrl: '',
+          model: ''
+        })
+      ).toBe(false)
+
+      expect(
+        isAiConfigReady({
+          provider: 'gemini',
+          apiKey: '',
+          baseUrl: '',
+          model: 'gemini-2.5-flash'
+        })
+      ).toBe(false)
+
+      expect(
+        isAiConfigReady({
+          provider: 'gemini',
+          apiKey: 'AIzaTestKey',
+          baseUrl: '',
+          model: 'gemini-2.5-flash'
+        })
+      ).toBe(true)
+
+      expect(
+        isAiConfigReady({
+          provider: 'custom',
+          apiKey: '',
+          baseUrl: 'http://localhost:11434/v1',
+          model: 'qwen2.5:7b'
+        })
+      ).toBe(true)
+    })
+
+    it('extracts Monev JSON from plain or markdown-fenced AI responses', () => {
+      const fenced =
+        'Berikut hasilnya:\n```json\n{"activity_log":"Kerja hari ini","lesson_learned":"Belajar baru","obstacles":"Tidak ada"}\n```'
+      const parsed = parseAiMonevJson(fenced)
+      expect(parsed).toEqual({
+        activity_log: 'Kerja hari ini',
+        lesson_learned: 'Belajar baru',
+        obstacles: 'Tidak ada'
+      })
+    })
+
+    it('calls OpenAI-compatible endpoint and enforces >= 100 chars per field', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  activity_log: 'Mengerjakan integrasi API custom model AI pada fitur Auto-Isi.',
+                  lesson_learned: 'Memahami pola integrasi endpoint OpenAI-compatible.',
+                  obstacles: 'Tidak ada kendala signifikan.'
+                })
+              }
             }
           ]
         })
       })
       vi.stubGlobal('fetch', mockFetch)
 
-      const result = await checkForAppUpdate()
-      expect(result.hasUpdate).toBe(true)
-      expect(result.latestVersion).toBe('1.4.0')
-      expect(result.downloadUrl).toContain('MagangHub-Reminder.apk')
-      expect(result.releaseNotes).toBe('Fitur pembaruan otomatis')
+      const result = await generateMonevWithAi({
+        config: {
+          provider: 'openai',
+          apiKey: 'sk-test-123',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini'
+        },
+        shortActivity: 'integrasi api ai',
+        role: 'Software Intern'
+      })
+
+      expect(mockFetch).toHaveBeenCalledOnce()
+      expect(result.activity_log.length).toBeGreaterThanOrEqual(MONEV_MIN_CHARS)
+      expect(result.lesson_learned.length).toBeGreaterThanOrEqual(MONEV_MIN_CHARS)
+      expect(result.obstacles.length).toBeGreaterThanOrEqual(MONEV_MIN_CHARS)
     })
   })
 

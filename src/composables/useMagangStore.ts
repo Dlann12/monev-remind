@@ -25,6 +25,10 @@ import {
   type MonevStatusCheckResult
 } from '@/services/monevPortalService'
 import { sendTelegramReminder } from '@/services/telegramService'
+import {
+  isAiConfigReady,
+  paraphraseMonevWithAi
+} from '@/services/aiGeneratorService'
 import type {
   AlarmRule,
   InternProfile,
@@ -438,10 +442,31 @@ export function useMagangStore() {
     isAutoFilling.value = true
     try {
       const fallbackDraft = findLatestDailyLogPayload(records.value, todayKey.value)
+      let aiEnhancedDraft: LatestDailyLogDraft | null = null
+      if (
+        fallbackDraft &&
+        profile.value.aiConfig &&
+        isAiConfigReady(profile.value.aiConfig)
+      ) {
+        try {
+          aiEnhancedDraft = await paraphraseMonevWithAi(
+            fallbackDraft,
+            profile.value.aiConfig,
+            {
+              role: profile.value.role,
+              company: profile.value.company
+            }
+          )
+        } catch {
+          aiEnhancedDraft = null
+        }
+      }
+
       const res = await autoSubmitMonevFromYesterday({
         accessToken: profile.value.portalAccessToken,
         targetDate: todayKey.value,
-        fallbackDraft
+        fallbackDraft: aiEnhancedDraft ?? fallbackDraft,
+        customDraft: aiEnhancedDraft ?? undefined
       })
 
       if (res.accessToken && res.accessToken !== profile.value.portalAccessToken) {
@@ -611,6 +636,7 @@ export function useMagangStore() {
       ...DEFAULT_PROFILE,
       telegramBotToken: profile.value.telegramBotToken,
       telegramChatId: profile.value.telegramChatId,
+      aiConfig: profile.value.aiConfig,
       lastPortalSyncNote: 'Sesi portal diputuskan. Silakan login kembali.'
     })
   }

@@ -4,8 +4,22 @@ on:
   push:
     branches: [main, master]
     tags: ['v*']
+    paths-ignore:
+      - 'src/extension/**'
+      - 'scripts/build-extension.mjs'
+      - 'api/**'
+      - 'vercel.json'
+      - '**/*.md'
+      - 'promo/**'
   pull_request:
     branches: [main, master]
+    paths-ignore:
+      - 'src/extension/**'
+      - 'scripts/build-extension.mjs'
+      - 'api/**'
+      - 'vercel.json'
+      - '**/*.md'
+      - 'promo/**'
   workflow_dispatch:
 
 permissions:

@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { CURRENT_APP_VERSION } from '@/constants/appVersion'
+import {
+  AI_PROVIDER_PRESETS,
+  getAiProviderPreset,
+  isAiConfigReady,
+  testAiModelConnection
+} from '@/services/aiGeneratorService'
 import {
   isNativePlatform,
   registerAppResumeListener
@@ -11,6 +17,7 @@ import {
   type DeviceAlarmPermissions
 } from '@/services/monevPortalService'
 import type {
+  AiProviderType,
   AlarmRule,
   InternProfile,
   ScheduleConfig,
@@ -56,6 +63,68 @@ const autoFillTime = shallowRef(props.schedule.autoFillTime || '23:00')
 const botToken = shallowRef(props.profile.telegramBotToken)
 const chatId = shallowRef(props.profile.telegramChatId)
 const telegramSavedMsg = shallowRef('')
+
+const aiProvider = shallowRef<AiProviderType>(
+  props.profile.aiConfig?.provider ?? 'offline'
+)
+const aiApiKey = shallowRef(props.profile.aiConfig?.apiKey ?? '')
+const aiBaseUrl = shallowRef(props.profile.aiConfig?.baseUrl ?? '')
+const aiModel = shallowRef(props.profile.aiConfig?.model ?? '')
+const aiCustomPrompt = shallowRef(props.profile.aiConfig?.customPrompt ?? '')
+const showAiKey = shallowRef(false)
+const isTestingAi = shallowRef(false)
+const aiStatusMsg = shallowRef('')
+const aiStatusError = shallowRef(false)
+
+const selectedAiPreset = computed(() => getAiProviderPreset(aiProvider.value))
+const isProfileAiActive = computed(() => isAiConfigReady(props.profile.aiConfig))
+
+function handleAiProviderChange(nextProvider: AiProviderType) {
+  aiProvider.value = nextProvider
+  const preset = getAiProviderPreset(nextProvider)
+  aiBaseUrl.value = preset.defaultBaseUrl
+  aiModel.value = preset.defaultModel
+  aiStatusMsg.value = ''
+  aiStatusError.value = false
+}
+
+function buildCurrentAiConfig() {
+  const preset = getAiProviderPreset(aiProvider.value)
+  return {
+    provider: aiProvider.value,
+    apiKey: aiApiKey.value.trim(),
+    baseUrl: (aiBaseUrl.value.trim() || preset.defaultBaseUrl).trim(),
+    model: (aiModel.value.trim() || preset.defaultModel).trim(),
+    customPrompt: aiCustomPrompt.value.trim()
+  }
+}
+
+function saveAiConfig() {
+  const nextConfig = buildCurrentAiConfig()
+  emit('updateProfile', { aiConfig: nextConfig })
+  aiStatusError.value = false
+  aiStatusMsg.value =
+    nextConfig.provider === 'offline'
+      ? 'Generator dialihkan ke Mode Offline Bawaan.'
+      : `Konfigurasi AI (${nextConfig.model || nextConfig.provider}) tersimpan lokal.`
+  setTimeout(() => {
+    if (!aiStatusError.value) aiStatusMsg.value = ''
+  }, 3500)
+}
+
+async function handleTestAiConnection() {
+  if (isTestingAi.value) return
+  isTestingAi.value = true
+  aiStatusMsg.value = 'Menguji koneksi ke API model...'
+  aiStatusError.value = false
+  try {
+    const res = await testAiModelConnection(buildCurrentAiConfig())
+    aiStatusError.value = !res.ok
+    aiStatusMsg.value = res.message
+  } finally {
+    isTestingAi.value = false
+  }
+}
 const isNative = isNativePlatform()
 const devicePerms = shallowRef<DeviceAlarmPermissions>({
   canScheduleExactAlarms: true,
@@ -271,7 +340,11 @@ function saveTelegramConfig() {
           <span class="block font-label-sm text-label-sm text-on-surface font-semibold">
             Sumber Kegiatan
           </span>
-          Menyalin log aktivitas hari kerja terakhir yang terisi.
+          {{
+            isProfileAiActive
+              ? `Disusun ulang otomatis memakai AI (${profile.aiConfig?.model || profile.aiConfig?.provider}) dari log terakhir.`
+              : 'Menyalin log aktivitas hari kerja terakhir yang terisi.'
+          }}
         </div>
       </div>
 
@@ -467,6 +540,172 @@ function saveTelegramConfig() {
             </button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Custom AI Model API (Auto-Generate & Auto-Isi) -->
+    <div class="bg-surface-container-lowest rounded-xl p-space-md shadow-sm space-y-3">
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <h3 class="font-title-md text-title-md text-on-surface flex items-center gap-1.5">
+            <span class="material-symbols-outlined text-[20px] text-primary">smart_toy</span>
+            <span>API Model AI Sendiri (Auto-Isi)</span>
+          </h3>
+          <p class="font-body-sm text-body-sm text-on-surface-variant mt-0.5">
+            Gunakan API Key model AI sendiri (Gemini, OpenAI, Groq, OpenRouter, DeepSeek, atau endpoint custom) untuk menyusun kalimat Auto-Generate &amp; Auto-Isi Monev. Tersimpan lokal di perangkat.
+          </p>
+        </div>
+        <span
+          class="font-label-sm text-label-sm px-2 py-0.5 rounded-full flex-shrink-0"
+          :class="
+            isProfileAiActive
+              ? 'bg-secondary-container text-on-secondary-container font-semibold'
+              : 'bg-surface-container text-on-surface-variant'
+          "
+        >
+          {{ isProfileAiActive ? 'AI Aktif' : 'Offline' }}
+        </span>
+      </div>
+
+      <div class="space-y-2.5">
+        <div>
+          <label
+            for="ai-provider-select"
+            class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
+          >
+            Penyedia Model AI
+          </label>
+          <select
+            id="ai-provider-select"
+            :value="aiProvider"
+            class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary/40"
+            @change="handleAiProviderChange(($event.target as HTMLSelectElement).value as AiProviderType)"
+          >
+            <option
+              v-for="preset in AI_PROVIDER_PRESETS"
+              :key="preset.id"
+              :value="preset.id"
+            >
+              {{ preset.label }}
+            </option>
+          </select>
+          <p class="font-body-xs text-body-xs text-on-surface-variant mt-1">
+            {{ selectedAiPreset.description }}
+          </p>
+        </div>
+
+        <template v-if="aiProvider !== 'offline'">
+          <div>
+            <label
+              for="ai-api-key"
+              class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
+            >
+              API Key {{ aiProvider === 'custom' ? '(Opsional untuk local Ollama/LM Studio)' : '' }}
+            </label>
+            <div class="relative flex items-center">
+              <input
+                id="ai-api-key"
+                v-model="aiApiKey"
+                :type="showAiKey ? 'text' : 'password'"
+                placeholder="Masukkan API Key pribadi Anda..."
+                class="w-full bg-surface-container-low rounded-lg pl-3 pr-10 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
+              />
+              <button
+                type="button"
+                class="absolute right-2 p-1 text-on-surface-variant hover:text-on-surface"
+                :aria-label="showAiKey ? 'Sembunyikan API Key' : 'Tampilkan API Key'"
+                @click="showAiKey = !showAiKey"
+              >
+                <span class="material-symbols-outlined text-[18px]">
+                  {{ showAiKey ? 'visibility_off' : 'visibility' }}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label
+                for="ai-model-name"
+                class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
+              >
+                Nama Model
+              </label>
+              <input
+                id="ai-model-name"
+                v-model="aiModel"
+                type="text"
+                :placeholder="selectedAiPreset.modelPlaceholder"
+                class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
+              />
+            </div>
+
+            <div v-if="aiProvider === 'custom'">
+              <label
+                for="ai-base-url"
+                class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
+              >
+                Base URL Endpoint
+              </label>
+              <input
+                id="ai-base-url"
+                v-model="aiBaseUrl"
+                type="url"
+                placeholder="https://api.domain.com/v1"
+                class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label
+              for="ai-custom-prompt"
+              class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
+            >
+              Gaya Bahasa / Instruksi Tambahan (Opsional)
+            </label>
+            <input
+              id="ai-custom-prompt"
+              v-model="aiCustomPrompt"
+              type="text"
+              placeholder="Contoh: Gunakan bahasa formal teknis dan ringkas"
+              class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
+            />
+          </div>
+        </template>
+      </div>
+
+      <p
+        v-if="aiStatusMsg"
+        class="font-body-sm text-body-sm"
+        :class="aiStatusError ? 'text-error' : 'text-secondary font-medium'"
+      >
+        {{ aiStatusMsg }}
+      </p>
+
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button
+          v-if="aiProvider !== 'offline'"
+          type="button"
+          class="px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/50 text-on-surface font-label-md text-label-md flex items-center gap-1.5 disabled:opacity-60"
+          :disabled="isTestingAi"
+          @click="handleTestAiConnection"
+        >
+          <span
+            class="material-symbols-outlined text-[16px]"
+            :class="{ 'animate-spin': isTestingAi }"
+          >
+            {{ isTestingAi ? 'progress_activity' : 'bolt' }}
+          </span>
+          <span>{{ isTestingAi ? 'Menguji...' : 'Uji Koneksi' }}</span>
+        </button>
+        <button
+          type="button"
+          class="px-4 py-2 rounded-xl bg-primary text-on-primary font-label-md text-label-md"
+          @click="saveAiConfig"
+        >
+          Simpan AI
+        </button>
       </div>
     </div>
 
