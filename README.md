@@ -151,6 +151,10 @@ npm run build
 
 # 4. Jalankan server pratinjau lokal (dengan proxy /monev-api)
 npm run dev
+
+# 5. (Opsional) Build ekstensi browser atau sinkronisasi proyek Android Capacitor
+npm run build:extension
+npm run cap:sync
 ```
 
 ---
