@@ -221,6 +221,7 @@ interface MonevSyncPlugin {
   downloadAndInstallUpdate(options: {
     url: string
     version: string
+    sha256?: string
   }): Promise<{
     state: 'install_launched' | 'error'
     apkPath?: string

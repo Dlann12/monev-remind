@@ -31,7 +31,6 @@
     "declarativeNetRequest"
   ],
   "host_permissions": [
-    "https://*.kemnaker.go.id/*",
     "https://monev-api.maganghub.kemnaker.go.id/*",
     "https://monev.maganghub.kemnaker.go.id/*"
   ],

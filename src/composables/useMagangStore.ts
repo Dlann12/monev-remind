@@ -24,11 +24,15 @@ import {
   type LatestDailyLogDraft,
   type MonevStatusCheckResult
 } from '@/services/monevPortalService'
-import { sendTelegramReminder } from '@/services/telegramService'
+import {
+  escapeTelegramHtml,
+  sendTelegramReminder
+} from '@/services/telegramService'
 import {
   isAiConfigReady,
   paraphraseMonevWithAi
 } from '@/services/aiGeneratorService'
+import { paraphraseMonevDraftOffline } from '@/utils/monevGenerator'
 import type {
   AlarmRule,
   InternProfile,
@@ -442,31 +446,34 @@ export function useMagangStore() {
     isAutoFilling.value = true
     try {
       const fallbackDraft = findLatestDailyLogPayload(records.value, todayKey.value)
-      let aiEnhancedDraft: LatestDailyLogDraft | null = null
-      if (
-        fallbackDraft &&
-        profile.value.aiConfig &&
-        isAiConfigReady(profile.value.aiConfig)
-      ) {
-        try {
-          aiEnhancedDraft = await paraphraseMonevWithAi(
-            fallbackDraft,
-            profile.value.aiConfig,
-            {
-              role: profile.value.role,
-              company: profile.value.company
-            }
-          )
-        } catch {
-          aiEnhancedDraft = null
+      let paraphrasedDraft: LatestDailyLogDraft | null = null
+      if (fallbackDraft) {
+        if (profile.value.aiConfig && isAiConfigReady(profile.value.aiConfig)) {
+          try {
+            paraphrasedDraft = await paraphraseMonevWithAi(
+              fallbackDraft,
+              profile.value.aiConfig,
+              {
+                role: profile.value.role,
+                company: profile.value.company
+              }
+            )
+          } catch {
+            paraphrasedDraft = null
+          }
+        }
+        if (!paraphrasedDraft) {
+          paraphrasedDraft = paraphraseMonevDraftOffline(fallbackDraft, {
+            targetDate: todayKey.value
+          })
         }
       }
 
       const res = await autoSubmitMonevFromYesterday({
         accessToken: profile.value.portalAccessToken,
         targetDate: todayKey.value,
-        fallbackDraft: aiEnhancedDraft ?? fallbackDraft,
-        customDraft: aiEnhancedDraft ?? undefined
+        fallbackDraft: paraphrasedDraft ?? fallbackDraft,
+        customDraft: paraphrasedDraft ?? undefined
       })
 
       if (res.accessToken && res.accessToken !== profile.value.portalAccessToken) {
@@ -765,7 +772,7 @@ export function useMagangStore() {
       const telegramResult = await sendTelegramReminder(
         profile.value.telegramBotToken,
         profile.value.telegramChatId,
-        `⏰ <b>${title}</b>\n${body}\nPortal: ${profile.value.portalUrl}`
+        `⏰ <b>${escapeTelegramHtml(title)}</b>\n${escapeTelegramHtml(body)}\nPortal: ${escapeTelegramHtml(profile.value.portalUrl)}`
       )
       return { title, body, telegramResult }
     }

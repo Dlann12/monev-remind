@@ -4,7 +4,10 @@ import {
   requestNotificationPermission,
   triggerImmediateAlert
 } from '@/services/capacitorBridge'
-import { sendTelegramReminder } from '@/services/telegramService'
+import {
+  escapeTelegramHtml,
+  sendTelegramReminder
+} from '@/services/telegramService'
 import {
   formatCountdown,
   formatTimeHHMM,
@@ -222,7 +225,7 @@ export function useReminderEngine() {
         await sendTelegramReminder(
           store.profile.value.telegramBotToken,
           store.profile.value.telegramChatId,
-          `⏰ <b>${title}</b>\n${body}\nPortal: ${store.profile.value.portalUrl}`
+          `⏰ <b>${escapeTelegramHtml(title)}</b>\n${escapeTelegramHtml(body)}\nPortal: ${escapeTelegramHtml(store.profile.value.portalUrl)}`
         )
       }
     }

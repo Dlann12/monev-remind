@@ -33,12 +33,18 @@ if (missing.length > 0) {
 }
 
 manifest = manifest.replace(/\s*android:usesCleartextTraffic="true"/g, '')
+manifest = manifest.replace(/\s*android:allowBackup="(true|false)"/g, '')
 if (!manifest.includes('android:networkSecurityConfig')) {
   manifest = manifest.replace(
     '<application',
-    '<application\n        android:networkSecurityConfig="@xml/network_security_config"'
+    '<application\n        android:allowBackup="false"\n        android:networkSecurityConfig="@xml/network_security_config"'
   )
-  console.log('Added networkSecurityConfig to AndroidManifest.xml')
+  console.log('Added allowBackup=false and networkSecurityConfig to AndroidManifest.xml')
+} else if (!manifest.includes('android:allowBackup="false"')) {
+  manifest = manifest.replace(
+    '<application',
+    '<application\n        android:allowBackup="false"'
+  )
 }
 
 if (!manifest.includes('AutoMonevReceiver')) {
@@ -92,14 +98,13 @@ if (!manifest.includes('androidx.core.content.FileProvider')) {
 
 writeFileSync(manifestPath, manifest, 'utf-8')
 
-// 1b. Create res/xml/network_security_config.xml (allows http->https SSO redirect on kemnaker.go.id)
+// 1b. Create res/xml/network_security_config.xml (strict HTTPS for all remote domains)
 const xmlDir = resolve(root, 'android/app/src/main/res/xml')
 mkdirSync(xmlDir, { recursive: true })
 const networkSecurityXml = `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">kemnaker.go.id</domain>
         <domain includeSubdomains="true">localhost</domain>
         <domain includeSubdomains="true">127.0.0.1</domain>
     </domain-config>
@@ -402,6 +407,44 @@ final class MonevApiHelper {
         return best;
     }
 
+    static String paraphraseLogText(String raw, String kind, String dateSeed) {
+        String cleaned = raw == null ? "" : raw.replaceAll("\\\\s+", " ").trim();
+        if (cleaned.isEmpty()) return "";
+        int hash = 0;
+        if (dateSeed != null) {
+            for (int i = 0; i < dateSeed.length(); i++) {
+                hash = Math.abs(hash * 31 + dateSeed.charAt(i));
+            }
+        }
+        String[] actLeads = new String[]{
+            "Sebagai kelanjutan progres kerja harian, hari ini saya berfokus pada: ",
+            "Pada sesi kerja hari ini, agenda utama yang dikerjakan mencakup: ",
+            "Melanjutkan rangkaian tugas magang hari ini, fokus pelaksanaan meliputi: "
+        };
+        String[] lesLeads = new String[]{
+            "Dari rangkaian tugas hari ini, wawasan utama yang diperoleh yaitu: ",
+            "Pelaksanaan aktivitas hari ini memberikan pembelajaran penting mengenai: ",
+            "Pengalaman kerja hari ini semakin memperkuat pemahaman saya tentang: "
+        };
+        String[] obsLeads = new String[]{
+            "Terkait dinamika pelaksanaan hari ini: ",
+            "Mengenai kondisi pengerjaan tugas hari ini: ",
+            "Dalam proses penyelesaian target hari ini: "
+        };
+        String[] leads = "lesson".equals(kind) ? lesLeads : ("obstacles".equals(kind) ? obsLeads : actLeads);
+        for (String l : leads) {
+            if (cleaned.startsWith(l)) {
+                cleaned = cleaned.substring(l.length()).trim();
+            }
+        }
+        String out = cleaned
+            .replaceAll("(?i)\\\\bkegiatan\\\\b", (hash % 2 == 0) ? "aktivitas kerja" : "rangkaian tugas")
+            .replaceAll("(?i)\\\\bpekerjaan\\\\b", (hash % 2 == 0) ? "penugasan" : "tugas harian")
+            .replaceAll("(?i)\\\\bkendala\\\\b", (hash % 2 == 0) ? "hambatan" : "tantangan teknis")
+            .replaceAll("(?i)\\\\bberjalan lancar\\\\b", (hash % 2 == 0) ? "berlangsung kondusif" : "terlaksana dengan baik");
+        return leads[hash % leads.length] + out;
+    }
+
     static String ensureMin100Chars(String raw, String kind) {
         String cleaned = raw == null ? "" : raw.replaceAll("\\\\s+", " ").trim();
         if (cleaned.length() >= 100) return cleaned;
@@ -543,6 +586,12 @@ final class MonevApiHelper {
 
             if (activityLog.isEmpty()) {
                 return AutoFillResult.error("no_previous_log", "no_previous_log", 200, "Belum ada kegiatan kemarin yang bisa disalin.");
+            }
+
+            if (!preferFallback) {
+                activityLog = paraphraseLogText(activityLog, "activity", todayStr);
+                lessonLearned = paraphraseLogText(lessonLearned, "lesson", todayStr);
+                obstacles = paraphraseLogText(obstacles, "obstacles", todayStr);
             }
 
             activityLog = ensureMin100Chars(activityLog, "activity");
@@ -888,6 +937,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -1243,10 +1293,24 @@ public class MonevSyncPlugin extends Plugin {
         call.resolve();
     }
 
+    private static boolean isAllowedUpdateUrl(URL url) {
+        if (url == null || !"https".equalsIgnoreCase(url.getProtocol())) {
+            return false;
+        }
+        String host = url.getHost() != null ? url.getHost().toLowerCase(Locale.US) : "";
+        return host.equals("github.com")
+            || host.equals("objects.githubusercontent.com")
+            || host.equals("release-assets.githubusercontent.com")
+            || host.endsWith(".githubusercontent.com");
+    }
+
     @PluginMethod
     public void downloadAndInstallUpdate(final PluginCall call) {
         final String downloadUrl = call.getString("url", "");
-        final String version = call.getString("version", "latest");
+        final String rawVersion = call.getString("version", "latest");
+        final String expectedSha256 = call.getString("sha256", "");
+        final String safeVersion = (rawVersion == null ? "latest" : rawVersion)
+            .replaceAll("[^a-zA-Z0-9._-]", "");
         if (downloadUrl == null || downloadUrl.isEmpty()) {
             call.reject("URL download APK kosong");
             return;
@@ -1254,21 +1318,35 @@ public class MonevSyncPlugin extends Plugin {
 
         executor.execute(() -> {
             try {
+                URL initialUrl = new URL(downloadUrl);
+                if (!isAllowedUpdateUrl(initialUrl)) {
+                    JSObject err = new JSObject();
+                    err.put("state", "error");
+                    err.put("error", "URL pembaruan tidak berasal dari host GitHub HTTPS resmi.");
+                    call.resolve(err);
+                    return;
+                }
+
                 Context context = getContext();
-                File cacheDir = context.getExternalCacheDir() != null
-                    ? context.getExternalCacheDir()
-                    : context.getCacheDir();
-                File apkFile = new File(cacheDir, "MagangHub-Reminder-" + version + ".apk");
+                File cacheDir = context.getCacheDir();
+                File apkFile = new File(cacheDir, "MagangHub-Reminder-" + (safeVersion.isEmpty() ? "latest" : safeVersion) + ".apk");
                 if (apkFile.exists()) {
                     apkFile.delete();
                 }
 
-                URL currentUrl = new URL(downloadUrl);
+                URL currentUrl = initialUrl;
                 HttpURLConnection conn = null;
                 int redirects = 0;
                 while (redirects < 5) {
+                    if (!isAllowedUpdateUrl(currentUrl)) {
+                        JSObject err = new JSObject();
+                        err.put("state", "error");
+                        err.put("error", "Redirect pembaruan mengarah ke host tidak tepercaya.");
+                        call.resolve(err);
+                        return;
+                    }
                     conn = (HttpURLConnection) currentUrl.openConnection();
-                    conn.setInstanceFollowRedirects(true);
+                    conn.setInstanceFollowRedirects(false);
                     conn.setRequestProperty("User-Agent", "MonevMagangHubReminder-Android");
                     conn.setConnectTimeout(15000);
                     conn.setReadTimeout(30000);
@@ -1282,7 +1360,7 @@ public class MonevSyncPlugin extends Plugin {
                         String loc = conn.getHeaderField("Location");
                         conn.disconnect();
                         if (loc == null || loc.isEmpty()) break;
-                        currentUrl = new URL(loc);
+                        currentUrl = new URL(currentUrl, loc);
                         redirects++;
                     } else {
                         break;
@@ -1297,11 +1375,13 @@ public class MonevSyncPlugin extends Plugin {
                     return;
                 }
 
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 try (InputStream in = conn.getInputStream();
                      OutputStream out = new FileOutputStream(apkFile)) {
                     byte[] buffer = new byte[8192];
                     int bytesRead;
                     while ((bytesRead = in.read(buffer)) != -1) {
+                        digest.update(buffer, 0, bytesRead);
                         out.write(buffer, 0, bytesRead);
                     }
                     out.flush();
@@ -1309,11 +1389,29 @@ public class MonevSyncPlugin extends Plugin {
                 conn.disconnect();
 
                 if (!apkFile.exists() || apkFile.length() < 10000) {
+                    apkFile.delete();
                     JSObject err = new JSObject();
                     err.put("state", "error");
                     err.put("error", "File APK yang diunduh tidak valid.");
                     call.resolve(err);
                     return;
+                }
+
+                if (expectedSha256 != null && !expectedSha256.trim().isEmpty()) {
+                    String cleanExpected = expectedSha256.trim().replaceFirst("^sha256:", "").toLowerCase(Locale.US);
+                    byte[] hashBytes = digest.digest();
+                    StringBuilder sb = new StringBuilder();
+                    for (byte b : hashBytes) {
+                        sb.append(String.format(Locale.US, "%02x", b));
+                    }
+                    if (!cleanExpected.equals(sb.toString())) {
+                        apkFile.delete();
+                        JSObject err = new JSObject();
+                        err.put("state", "error");
+                        err.put("error", "Verifikasi integritas SHA-256 APK gagal.");
+                        call.resolve(err);
+                        return;
+                    }
                 }
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -2131,22 +2229,25 @@ if (existsSync(appGradlePath)) {
   appGradle = appGradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
   appGradle = appGradle.replace(/versionName\s+"[^"]*"/, `versionName "${rawVer}"`)
 
-  // 5c. Copy persistent release keystore & configure identical signing for in-place APK updates
+  // 5c. Copy persistent release keystore from CI secrets / local untracked file (never hardcoded in git)
   const keystoreSrc = resolve(root, 'resources/android/signing/release.keystore')
   const keystoreDst = resolve(root, 'android/app/release.keystore')
-  if (existsSync(keystoreSrc)) {
+  const storePassword = (process.env.ANDROID_KEYSTORE_PASSWORD || '').trim()
+  const keyAlias = (process.env.ANDROID_KEY_ALIAS || '').trim()
+  const keyPassword = (process.env.ANDROID_KEY_PASSWORD || storePassword).trim()
+
+  if (existsSync(keystoreSrc) && storePassword && keyAlias && keyPassword) {
     copyFileSync(keystoreSrc, keystoreDst)
     console.log('Copied persistent release keystore to android/app/release.keystore')
-  }
 
-  if (!appGradle.includes('signingConfigs {')) {
-    const signingBlock = `
+    if (!appGradle.includes('signingConfigs {')) {
+      const signingBlock = `
     signingConfigs {
         release {
             storeFile file('release.keystore')
-            storePassword 'monevmaganghub'
-            keyAlias 'maganghub'
-            keyPassword 'monevmaganghub'
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+            keyAlias System.getenv('ANDROID_KEY_ALIAS')
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: System.getenv('ANDROID_KEYSTORE_PASSWORD')
         }
     }
     buildTypes {
@@ -2160,11 +2261,14 @@ if (existsSync(appGradlePath)) {
         }
     }
 `
-    appGradle = appGradle.replace(
-      /buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?\}\s*\}/,
-      signingBlock.trim()
-    )
-    console.log('Injected persistent release signingConfigs to android/app/build.gradle')
+      appGradle = appGradle.replace(
+        /buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?\}\s*\}/,
+        signingBlock.trim()
+      )
+      console.log('Configured env-based persistent signingConfigs in android/app/build.gradle')
+    }
+  } else {
+    console.log('Skipping persistent signingConfigs (set ANDROID_KEYSTORE_BASE64/PASSWORD/ALIAS secrets to enable)')
   }
 
   writeFileSync(appGradlePath, appGradle, 'utf-8')

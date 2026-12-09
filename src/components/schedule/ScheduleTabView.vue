@@ -370,7 +370,7 @@ function saveTelegramConfig() {
             Auto-Isi Monev Pukul {{ schedule.autoFillTime || '23:00' }}
           </h3>
           <p class="font-body-sm text-body-sm text-on-surface-variant mt-0.5">
-            Jika hingga pukul {{ schedule.autoFillTime || '23:00' }} {{ schedule.timezone }} hari kerja Monev belum diisi, aplikasi otomatis mengirim log harian menyalin kegiatan kemarin.
+            Jika hingga pukul {{ schedule.autoFillTime || '23:00' }} {{ schedule.timezone }} hari kerja Monev belum diisi, aplikasi otomatis memparafrase log kegiatan terakhir agar tidak identik kata per kata.
           </p>
         </div>
         <button
@@ -412,8 +412,8 @@ function saveTelegramConfig() {
           </span>
           {{
             isProfileAiActive
-              ? `Disusun ulang otomatis memakai AI (${profile.aiConfig?.model || profile.aiConfig?.provider}) dari log terakhir.`
-              : 'Menyalin log aktivitas hari kerja terakhir yang terisi.'
+              ? `Diparafrase otomatis memakai AI (${profile.aiConfig?.model || profile.aiConfig?.provider}) dari log terakhir.`
+              : 'Diparafrase otomatis secara offline dari log hari kerja terakhir.'
           }}
         </div>
       </div>

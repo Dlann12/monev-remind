@@ -8,4 +8,6 @@
 .DS_Store
 .env
 promo/
+resources/android/signing/*.keystore
+*.jks
 

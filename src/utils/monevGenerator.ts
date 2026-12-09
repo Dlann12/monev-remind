@@ -179,3 +179,125 @@ export function generateMonevFromShortActivity(
     obstacles: ensureMinMonevLength(rawObstacles, 'obstacles')
   }
 }
+
+export interface ParaphraseMonevOptions {
+  targetDate?: string
+  variant?: number
+}
+
+const SYNONYM_REPLACEMENTS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+  [/\bMelaksanakan\b/g, ['Menjalankan', 'Mengerjakan', 'Menyelesaikan']],
+  [/\bmelaksanakan\b/g, ['menjalankan', 'mengerjakan', 'menyelesaikan']],
+  [/\bMengerjakan\b/g, ['Menyelesaikan', 'Melanjutkan pengerjaan', 'Menangani']],
+  [/\bmengerjakan\b/g, ['menyelesaikan', 'melanjutkan pengerjaan', 'menangani']],
+  [/\bkegiatan\b/gi, ['aktivitas kerja', 'rangkaian tugas', 'agenda operasional']],
+  [/\bpekerjaan\b/gi, ['penugasan', 'tanggung jawab harian', 'tugas kerja']],
+  [/\bmemahami\b/gi, ['memperdalam pemahaman terkait', 'semakin menguasai', 'memperoleh wawasan mengenai']],
+  [/\bbelajar\b/gi, ['berlatih', 'mempelajari lebih lanjut', 'mengasah pemahaman mengenai']],
+  [/\bkendala\b/gi, ['hambatan', 'tantangan teknis', 'persoalan']],
+  [/\bberjalan lancar\b/gi, ['berlangsung kondusif', 'terlaksana dengan baik', 'berjalan efektif sesuai rencana']],
+  [/\bsesuai arahan\b/gi, ['selaras dengan bimbingan', 'mengikuti panduan', 'berdasarkan instruksi']],
+  [/\bbersama tim\b/gi, ['secara kolaboratif dengan rekan kerja', 'berkoordinasi bersama tim', 'dalam sinergi tim']]
+]
+
+const ACTIVITY_LEADS = [
+  'Sebagai kelanjutan progres kerja harian, hari ini saya berfokus pada: ',
+  'Pada sesi kerja hari ini, agenda utama yang dikerjakan mencakup: ',
+  'Melanjutkan rangkaian tugas magang hari ini, fokus pelaksanaan meliputi: ',
+  'Untuk mendukung target operasional hari ini, aktivitas yang dilakukan adalah: '
+] as const
+
+const ACTIVITY_CLOSINGS = [
+  'Seluruh hasil pengerjaan telah ditinjau kembali dan diselaraskan dengan target tim.',
+  'Progres terbaru dicatat secara rapi dan dikoordinasikan bersama mentor lapangan.',
+  'Evaluasi mandiri dilakukan di akhir sesi kerja agar kualitas keluaran tetap terjaga.',
+  'Tahapan kerja diselesaikan tepat waktu guna menunjang kelancaran agenda berikutnya.'
+] as const
+
+const LESSON_LEADS = [
+  'Dari rangkaian tugas hari ini, wawasan utama yang diperoleh yaitu: ',
+  'Pelaksanaan aktivitas hari ini memberikan pembelajaran penting mengenai: ',
+  'Pengalaman kerja hari ini semakin memperkuat pemahaman saya tentang: ',
+  'Hal bernilai yang saya pelajari selama menyelesaikan tugas hari ini meliputi: '
+] as const
+
+const OBSTACLE_LEADS = [
+  'Terkait dinamika pelaksanaan hari ini: ',
+  'Mengenai kondisi pengerjaan tugas hari ini: ',
+  'Dalam proses penyelesaian target hari ini: ',
+  'Evaluasi hambatan selama jam kerja hari ini: '
+] as const
+
+function computeSeed(targetDate?: string, variant?: number): number {
+  let hash = 0
+  const dateStr = targetDate || ''
+  for (let i = 0; i < dateStr.length; i++) {
+    hash = (hash * 31 + dateStr.charCodeAt(i)) >>> 0
+  }
+  return (hash + Math.abs(Math.floor(variant ?? 0))) >>> 0
+}
+
+function stripExistingLead(text: string, leads: readonly string[]): string {
+  let cleaned = text.replace(/\s+/g, ' ').trim()
+  for (const lead of leads) {
+    if (cleaned.startsWith(lead)) {
+      cleaned = cleaned.slice(lead.length).trim()
+    }
+  }
+  return cleaned
+}
+
+function applySynonymParaphrase(text: string, seed: number): string {
+  let out = text
+  SYNONYM_REPLACEMENTS.forEach(([pattern, options], idx) => {
+    const replacement = options[(seed + idx) % options.length]!
+    out = out.replace(pattern, replacement)
+  })
+  return out
+}
+
+/**
+ * Paraphrases a previous Monev daily log offline so Auto-Isi never submits
+ * an identical word-for-word duplicate, while preserving context and >= 100 chars.
+ */
+export function paraphraseMonevDraftOffline(
+  draft: LatestDailyLogDraft,
+  options: ParaphraseMonevOptions = {}
+): LatestDailyLogDraft {
+  const seed = computeSeed(options.targetDate, options.variant)
+
+  const baseActivity = stripExistingLead(draft.activity_log, ACTIVITY_LEADS)
+  const baseLesson = stripExistingLead(draft.lesson_learned, LESSON_LEADS)
+  const baseObstacles = stripExistingLead(draft.obstacles, OBSTACLE_LEADS)
+
+  const paraActivityBody = applySynonymParaphrase(baseActivity, seed)
+  const paraLessonBody = applySynonymParaphrase(baseLesson, seed + 1)
+  const paraObstaclesBody = applySynonymParaphrase(baseObstacles, seed + 2)
+
+  const activityLead = ACTIVITY_LEADS[seed % ACTIVITY_LEADS.length]!
+  const activityClose = ACTIVITY_CLOSINGS[(seed + 1) % ACTIVITY_CLOSINGS.length]!
+  const lessonLead = LESSON_LEADS[(seed + 2) % LESSON_LEADS.length]!
+  const obstacleLead = OBSTACLE_LEADS[(seed + 3) % OBSTACLE_LEADS.length]!
+
+  const joinWithClose = (body: string, close: string) => {
+    const trimmed = body.trim()
+    if (!trimmed) return close
+    const ended = /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
+    return trimmed.includes(close) ? ended : `${ended} ${close}`
+  }
+
+  const nextActivity = paraActivityBody
+    ? joinWithClose(`${activityLead}${paraActivityBody}`, activityClose)
+    : ''
+  const nextLesson = paraLessonBody ? `${lessonLead}${paraLessonBody}` : ''
+  const nextObstacles = paraObstaclesBody
+    ? `${obstacleLead}${paraObstaclesBody}`
+    : ''
+
+  return {
+    sourceDate: draft.sourceDate,
+    activity_log: ensureMinMonevLength(nextActivity, 'activity'),
+    lesson_learned: ensureMinMonevLength(nextLesson, 'lesson'),
+    obstacles: ensureMinMonevLength(nextObstacles, 'obstacles')
+  }
+}
