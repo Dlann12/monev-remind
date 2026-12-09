@@ -3,8 +3,24 @@
  * Berjalan otomatis sesuai jadwal di vercel.json (Senin-Jumat 16:00 UTC = 23:00 WIB)
  */
 
+import crypto from 'node:crypto'
+
 const KEMNAKER_API_BASE = 'https://monev-api.maganghub.kemnaker.go.id/api/v1'
 const MONEV_MIN_CHARS = 100
+
+function escapeHtml(raw) {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function timingSafeCompare(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8')
+  const bufB = Buffer.from(String(b || ''), 'utf8')
+  if (bufA.length !== bufB.length) return false
+  return crypto.timingSafeEqual(bufA, bufB)
+}
 
 const DEFAULT_LOGS = {
   activity:
@@ -13,6 +29,52 @@ const DEFAULT_LOGS = {
     'Memperoleh pemahaman praktis mengenai alur kerja tim, koordinasi operasional, komunikasi profesional, serta standar penyelesaian tugas harian di lingkungan magang.',
   obstacles:
     'Tidak terdapat kendala signifikan selama pelaksanaan kegiatan hari ini; seluruh koordinasi pekerjaan dan penyelesaian tugas bersama tim berjalan lancar sesuai rencana.'
+}
+
+const SYNONYM_PAIRS = [
+  [/\bMelaksanakan\b/g, ['Menjalankan', 'Mengerjakan', 'Menyelesaikan']],
+  [/\bmelaksanakan\b/g, ['menjalankan', 'mengerjakan', 'menyelesaikan']],
+  [/\bkegiatan\b/gi, ['aktivitas kerja', 'rangkaian tugas', 'agenda operasional']],
+  [/\bpekerjaan\b/gi, ['penugasan', 'tanggung jawab harian', 'tugas kerja']],
+  [/\bmemahami\b/gi, ['memperdalam pemahaman terkait', 'semakin menguasai', 'memperoleh wawasan mengenai']],
+  [/\bkendala\b/gi, ['hambatan', 'tantangan teknis', 'persoalan']],
+  [/\bberjalan lancar\b/gi, ['berlangsung kondusif', 'terlaksana dengan baik', 'berjalan efektif sesuai rencana']]
+]
+
+function paraphraseTextOffline(raw, kind, dateSeed) {
+  const cleaned = (raw || '').replace(/\s+/g, ' ').trim()
+  if (!cleaned) return padText('', kind)
+  let hash = 0
+  for (let i = 0; i < dateSeed.length; i++) {
+    hash = (hash * 31 + dateSeed.charCodeAt(i)) >>> 0
+  }
+  let out = cleaned
+  SYNONYM_PAIRS.forEach(([pattern, options], idx) => {
+    out = out.replace(pattern, options[(hash + idx) % options.length])
+  })
+  const leads =
+    kind === 'activity'
+      ? [
+          'Sebagai kelanjutan progres kerja harian, hari ini saya berfokus pada: ',
+          'Pada sesi kerja hari ini, agenda utama yang dikerjakan mencakup: ',
+          'Melanjutkan rangkaian tugas magang hari ini, fokus pelaksanaan meliputi: '
+        ]
+      : kind === 'lesson'
+        ? [
+            'Dari rangkaian tugas hari ini, wawasan utama yang diperoleh yaitu: ',
+            'Pelaksanaan aktivitas hari ini memberikan pembelajaran penting mengenai: ',
+            'Pengalaman kerja hari ini semakin memperkuat pemahaman saya tentang: '
+          ]
+        : [
+            'Terkait dinamika pelaksanaan hari ini: ',
+            'Mengenai kondisi pengerjaan tugas hari ini: ',
+            'Dalam proses penyelesaian target hari ini: '
+          ]
+  for (const l of leads) {
+    if (out.startsWith(l)) out = out.slice(l.length).trim()
+  }
+  const lead = leads[hash % leads.length]
+  return padText(`${lead}${out}`, kind)
 }
 
 function padText(text, kind) {
@@ -47,13 +109,16 @@ async function sendTelegramAlert(botToken, chatId, message) {
 }
 
 export default async function handler(req, res) {
-  // 1. Verifikasi keamanan CRON_SECRET (opsional, jika disetel di Vercel Env)
-  const cronSecret = process.env.CRON_SECRET
-  if (cronSecret) {
-    const authHeader = req.headers.authorization
-    if (authHeader !== `Bearer ${cronSecret}`) {
-      return res.status(401).json({ error: 'Unauthorized: Invalid CRON_SECRET' })
-    }
+  // 1. Wajib verifikasi CRON_SECRET (fail-closed jika belum dikonfigurasi)
+  const cronSecret = (process.env.CRON_SECRET || '').trim()
+  if (!cronSecret) {
+    return res.status(503).json({
+      error: 'Service Unavailable: CRON_SECRET is not configured'
+    })
+  }
+  const authHeader = req.headers.authorization || ''
+  if (!timingSafeCompare(authHeader, `Bearer ${cronSecret}`)) {
+    return res.status(401).json({ error: 'Unauthorized: Invalid CRON_SECRET' })
   }
 
   // 2. Ambil daftar akun dari Environment Variables
@@ -115,11 +180,11 @@ export default async function handler(req, res) {
       // Cek status hari ini
       const homeRes = await fetch(`${KEMNAKER_API_BASE}/users/me/home`, { headers })
       if (homeRes.status === 401 || homeRes.status === 403) {
-        results.push({ name, status: 'session_expired' })
+        results.push({ accountIndex: results.length + 1, status: 'session_expired' })
         await sendTelegramAlert(
           globalBotToken,
           chatId,
-          `⚠️ <b>Auto-Monev 23:00 Gagal untuk ${name}</b>\nSesi MagangHub Anda berakhir. Silakan login ulang dan perbarui token.`
+          `⚠️ <b>Auto-Monev 23:00 Gagal untuk ${escapeHtml(name)}</b>\nSesi MagangHub Anda berakhir. Silakan login ulang dan perbarui token.`
         )
         continue
       }
@@ -128,12 +193,12 @@ export default async function handler(req, res) {
       const homeData = homeJson.data || homeJson
 
       if (homeData.has_attendance) {
-        results.push({ name, status: 'already_filled', note: 'Sudah diisi sebelumnya' })
+        results.push({ accountIndex: results.length + 1, status: 'already_filled' })
         continue
       }
 
       if (homeData.is_scheduled_off_day || homeData.is_holiday) {
-        results.push({ name, status: 'off_day', note: 'Hari libur / tidak ada jadwal' })
+        results.push({ accountIndex: results.length + 1, status: 'off_day' })
         continue
       }
 
@@ -165,9 +230,9 @@ export default async function handler(req, res) {
       const payload = {
         date: todayKey,
         status: 'PRESENT',
-        activity_log: padText(draft?.activity_log, 'activity'),
-        lesson_learned: padText(draft?.lesson_learned, 'lesson'),
-        obstacles: padText(draft?.obstacles, 'obstacles')
+        activity_log: paraphraseTextOffline(draft?.activity_log, 'activity', todayKey),
+        lesson_learned: paraphraseTextOffline(draft?.lesson_learned, 'lesson', todayKey),
+        obstacles: paraphraseTextOffline(draft?.obstacles, 'obstacles', todayKey)
       }
 
       // Kirim auto-fill
@@ -178,23 +243,22 @@ export default async function handler(req, res) {
       })
 
       if (postRes.ok) {
-        results.push({ name, status: 'submitted', date: todayKey })
+        results.push({ accountIndex: results.length + 1, status: 'submitted', date: todayKey })
         await sendTelegramAlert(
           globalBotToken,
           chatId,
-          `✅ <b>Auto-Monev 23:00 Berhasil (${name})</b>\nAbsensi tanggal ${todayKey} telah berhasil diisi otomatis ke portal MagangHub Kemnaker.`
+          `✅ <b>Auto-Monev 23:00 Berhasil (${escapeHtml(name)})</b>\nAbsensi tanggal ${escapeHtml(todayKey)} telah berhasil diisi otomatis ke portal MagangHub Kemnaker.`
         )
       } else {
-        const postErr = await postRes.text().catch(() => '')
-        results.push({ name, status: 'error', httpStatus: postRes.status, error: postErr })
+        results.push({ accountIndex: results.length + 1, status: 'error', httpStatus: postRes.status })
         await sendTelegramAlert(
           globalBotToken,
           chatId,
-          `❌ <b>Auto-Monev 23:00 Gagal (${name})</b>\nServer Kemnaker merespons status ${postRes.status}.`
+          `❌ <b>Auto-Monev 23:00 Gagal (${escapeHtml(name)})</b>\nServer Kemnaker merespons status ${postRes.status}.`
         )
       }
-    } catch (err) {
-      results.push({ name, status: 'error', error: err.message })
+    } catch {
+      results.push({ accountIndex: results.length + 1, status: 'error' })
     }
   }
 

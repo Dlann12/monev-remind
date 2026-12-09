@@ -23,7 +23,8 @@ async function handleUpdateClick() {
   try {
     const result = await triggerUpdateInstall({
       downloadUrl: props.updateInfo.downloadUrl,
-      latestVersion: props.updateInfo.latestVersion
+      latestVersion: props.updateInfo.latestVersion,
+      sha256: props.updateInfo.sha256
     })
 
     if (result.state === 'install_launched') {

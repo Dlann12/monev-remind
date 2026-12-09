@@ -8,6 +8,7 @@ export interface AppUpdateInfo {
   currentVersion: string
   latestVersion: string
   downloadUrl: string
+  sha256?: string
   releaseName: string
   releaseNotes: string
   publishedAt: string
@@ -27,6 +28,7 @@ export const GITHUB_REPO_LATEST_RELEASE_URL =
 interface GitHubReleaseAsset {
   name?: string
   browser_download_url?: string
+  digest?: string
 }
 
 interface GitHubReleasePayload {
@@ -199,6 +201,7 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
       currentVersion: installedVersion,
       latestVersion,
       downloadUrl,
+      sha256: typeof apkAsset?.digest === 'string' ? apkAsset.digest : undefined,
       releaseName: eligibleRelease.name || `MagangHub Reminder v${latestVersion}`,
       releaseNotes: eligibleRelease.body || '',
       publishedAt: eligibleRelease.published_at || ''
@@ -212,9 +215,9 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
  * Initiates APK download and launches Android package installer in-place.
  */
 export async function triggerUpdateInstall(
-  updateInfo: Pick<AppUpdateInfo, 'downloadUrl' | 'latestVersion'>
+  updateInfo: Pick<AppUpdateInfo, 'downloadUrl' | 'latestVersion' | 'sha256'>
 ): Promise<UpdateInstallResult> {
-  const { downloadUrl, latestVersion } = updateInfo
+  const { downloadUrl, latestVersion, sha256 } = updateInfo
 
   if (!downloadUrl) {
     return { state: 'error', error: 'URL pembaruan tidak ditemukan.' }
@@ -224,7 +227,8 @@ export async function triggerUpdateInstall(
     try {
       const res = await MonevSync.downloadAndInstallUpdate({
         url: downloadUrl,
-        version: latestVersion
+        version: latestVersion,
+        sha256
       })
 
       if (res.state === 'install_launched') {

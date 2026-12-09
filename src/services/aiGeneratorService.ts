@@ -125,6 +125,34 @@ export function getAiProviderPreset(provider: AiProviderType): AiProviderPreset 
   )
 }
 
+export function validateAiBaseUrl(rawUrl: string): {
+  valid: boolean
+  error?: string
+} {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return { valid: false, error: 'Base URL endpoint API belum diisi.' }
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'https:') {
+      return { valid: true }
+    }
+    const isLocalHost =
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '[::1]'
+    if (parsed.protocol === 'http:' && isLocalHost) {
+      return { valid: true }
+    }
+    return {
+      valid: false,
+      error:
+        'Endpoint AI non-lokal wajib menggunakan HTTPS agar API Key terenkripsi.'
+    }
+  } catch {
+    return { valid: false, error: 'Format Base URL endpoint AI tidak valid.' }
+  }
+}
+
 export function isAiConfigReady(config?: AiModelConfig | null): boolean {
   if (!config || config.provider === 'offline') return false
   const preset = getAiProviderPreset(config.provider)
@@ -249,8 +277,9 @@ async function callAiModelText(
     }
 
     // OpenAI-compatible chat completions (OpenAI, Groq, OpenRouter, DeepSeek, Custom)
-    if (!baseUrl) {
-      throw new Error('Base URL endpoint API belum diisi.')
+    const urlCheck = validateAiBaseUrl(baseUrl)
+    if (!urlCheck.valid) {
+      throw new Error(urlCheck.error || 'Base URL endpoint API tidak valid.')
     }
     const endpoint = baseUrl.endsWith('/chat/completions')
       ? baseUrl
@@ -444,11 +473,14 @@ export async function fetchAvailableAiModels(
       message: `Masukkan API Key ${preset.label} terlebih dahulu.`
     }
   }
-  if (config.provider === 'custom' && !baseUrl) {
-    return {
-      ok: false,
-      models: [],
-      message: 'Masukkan Base URL endpoint terlebih dahulu.'
+  if (config.provider === 'custom') {
+    const urlCheck = validateAiBaseUrl(baseUrl)
+    if (!urlCheck.valid) {
+      return {
+        ok: false,
+        models: [],
+        message: urlCheck.error || 'Base URL endpoint AI tidak valid.'
+      }
     }
   }
 

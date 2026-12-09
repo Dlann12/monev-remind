@@ -1,3 +1,10 @@
+export function escapeTelegramHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
 /**
  * FR-07 Optional client-side Telegram Bot Webhook escalation.
  * Token & Chat ID are stored locally in Dexie and only sent directly to api.telegram.org

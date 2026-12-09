@@ -3,7 +3,8 @@ import { computed, shallowRef } from 'vue'
 import {
   generateMonevWithAi,
   getAiProviderPreset,
-  isAiConfigReady
+  isAiConfigReady,
+  paraphraseMonevWithAi
 } from '@/services/aiGeneratorService'
 import {
   MONEV_MIN_CHARS,
@@ -14,6 +15,7 @@ import type { AiModelConfig } from '@/types/app'
 import { formatIndonesianDate } from '@/utils/dateTime'
 import {
   generateMonevFromShortActivity,
+  paraphraseMonevDraftOffline,
   type MonevActivityCategory
 } from '@/utils/monevGenerator'
 
@@ -166,6 +168,47 @@ function handleRestoreYesterday() {
   activityLog.value = props.initialDraft.activity_log
   lessonLearned.value = props.initialDraft.lesson_learned
   obstacles.value = props.initialDraft.obstacles
+  generatorNotice.value = ''
+}
+
+const paraphraseVariant = shallowRef(0)
+
+async function handleParaphraseYesterday() {
+  if (!props.initialDraft || isGeneratingAi.value) return
+  paraphraseVariant.value += 1
+
+  if (useAiEngine.value && props.aiConfig && aiReady.value) {
+    isGeneratingAi.value = true
+    generatorNotice.value = `Memparafrase log kemarin dengan ${activeAiLabel.value}...`
+    try {
+      const paraphrased = await paraphraseMonevWithAi(
+        props.initialDraft,
+        props.aiConfig,
+        {
+          role: props.profileRole,
+          company: props.profileCompany
+        }
+      )
+      activityLog.value = paraphrased.activity_log
+      lessonLearned.value = paraphrased.lesson_learned
+      obstacles.value = paraphrased.obstacles
+      generatorNotice.value = `Log kemarin berhasil diparafrase dengan AI (${activeAiLabel.value}).`
+      return
+    } catch {
+      // Fallback to offline paraphrase below
+    } finally {
+      isGeneratingAi.value = false
+    }
+  }
+
+  const paraphrased = paraphraseMonevDraftOffline(props.initialDraft, {
+    targetDate: props.todayKey,
+    variant: paraphraseVariant.value
+  })
+  activityLog.value = paraphrased.activity_log
+  lessonLearned.value = paraphrased.lesson_learned
+  obstacles.value = paraphrased.obstacles
+  generatorNotice.value = `Log kemarin berhasil diparafrase secara offline (Variasi #${paraphraseVariant.value}).`
 }
 
 function handleAutoPad() {
@@ -408,22 +451,44 @@ async function handleSubmit() {
         <template v-else>
           <div
             v-if="initialDraft?.sourceDate"
-            class="rounded-xl bg-secondary-container/45 text-on-secondary-container px-3.5 py-2.5 text-body-sm flex items-center justify-between gap-2"
+            class="rounded-xl bg-secondary-container/45 text-on-secondary-container px-3.5 py-2.5 text-body-sm space-y-2"
           >
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="material-symbols-outlined text-[18px] flex-shrink-0">content_copy</span>
-              <span>
-                Disalin dari log
-                <strong class="font-semibold">{{ formatIndonesianDate(initialDraft.sourceDate) }}</strong>.
-              </span>
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="material-symbols-outlined text-[18px] flex-shrink-0">content_copy</span>
+                <span>
+                  Referensi log
+                  <strong class="font-semibold">{{ formatIndonesianDate(initialDraft.sourceDate) }}</strong>.
+                </span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-shrink-0">
+                <button
+                  type="button"
+                  class="px-2.5 py-1 rounded-lg bg-secondary text-on-secondary font-label-sm text-label-sm flex items-center gap-1 disabled:opacity-60"
+                  :disabled="isGeneratingAi"
+                  @click="handleParaphraseYesterday"
+                >
+                  <span
+                    class="material-symbols-outlined text-[14px]"
+                    :class="{ 'animate-spin': isGeneratingAi }"
+                  >
+                    {{ isGeneratingAi ? 'progress_activity' : 'auto_fix_high' }}
+                  </span>
+                  <span>{{ isGeneratingAi ? 'Memparafrase...' : 'Parafrase' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="px-2.5 py-1 rounded-lg bg-surface-container-lowest/80 text-primary font-label-sm text-label-sm"
+                  :disabled="isGeneratingAi"
+                  @click="handleRestoreYesterday"
+                >
+                  Asli
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              class="px-2.5 py-1 rounded-lg bg-surface-container-lowest/80 text-primary font-label-sm text-label-sm flex-shrink-0"
-              @click="handleRestoreYesterday"
-            >
-              Muat Ulang
-            </button>
+            <p v-if="generatorNotice" class="text-[12px] font-medium opacity-90">
+              {{ generatorNotice }}
+            </p>
           </div>
 
           <div

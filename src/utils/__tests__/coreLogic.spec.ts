@@ -27,7 +27,8 @@ import {
 } from '@/services/monevPortalService'
 import {
   detectMonevCategory,
-  generateMonevFromShortActivity
+  generateMonevFromShortActivity,
+  paraphraseMonevDraftOffline
 } from '@/utils/monevGenerator'
 import {
   checkForAppUpdate,
@@ -38,8 +39,10 @@ import {
   fetchAvailableAiModels,
   generateMonevWithAi,
   isAiConfigReady,
-  parseAiMonevJson
+  parseAiMonevJson,
+  validateAiBaseUrl
 } from '@/services/aiGeneratorService'
+import { escapeTelegramHtml } from '@/services/telegramService'
 
 describe('Workday, holiday, 17:00 catch-up, and 23:00 auto-fill logic', () => {
   it('marks Monday-Friday as active workdays when not a holiday', () => {
@@ -549,6 +552,30 @@ describe('Offline Monev Auto-Generator', () => {
     expect(v0.activity_log).toContain('bikin halaman login dan fix bug api')
     expect(v0.obstacles).toContain('sempat terkendala error CORS')
     expect(v0.activity_log).not.toBe(v1.activity_log)
+
+    const prevDraft = {
+      sourceDate: '2026-12-08',
+      activity_log:
+        'Melaksanakan kegiatan pengembangan halaman dashboard dan integrasi API bersama tim sesuai arahan mentor.',
+      lesson_learned:
+        'Saya belajar memahami struktur komponen frontend dan alur koordinasi pekerjaan harian bersama tim.',
+      obstacles:
+        'Tidak terdapat kendala signifikan sehingga pekerjaan hari ini berjalan lancar sesuai jadwal.'
+    }
+    const paraDay1 = paraphraseMonevDraftOffline(prevDraft, {
+      targetDate: '2026-12-09'
+    })
+    const paraDay2 = paraphraseMonevDraftOffline(prevDraft, {
+      targetDate: '2026-12-10'
+    })
+
+    expect(paraDay1.activity_log).not.toBe(prevDraft.activity_log)
+    expect(paraDay1.lesson_learned).not.toBe(prevDraft.lesson_learned)
+    expect(paraDay1.obstacles).not.toBe(prevDraft.obstacles)
+    expect(paraDay1.activity_log).not.toBe(paraDay2.activity_log)
+    expect(paraDay1.activity_log.length).toBeGreaterThanOrEqual(MONEV_MIN_CHARS)
+    expect(paraDay1.lesson_learned.length).toBeGreaterThanOrEqual(MONEV_MIN_CHARS)
+    expect(paraDay1.obstacles.length).toBeGreaterThanOrEqual(MONEV_MIN_CHARS)
   })
 
   describe('In-app update checking and semantic version comparison', () => {
@@ -809,6 +836,18 @@ describe('Offline Monev Auto-Generator', () => {
 
       expect(res.ok).toBe(true)
       expect(res.models.map((m) => m.id)).toEqual(['gpt-4.1-mini', 'gpt-4o-mini'])
+    })
+
+    it('enforces HTTPS for non-local custom AI endpoints and escapes Telegram HTML', () => {
+      expect(validateAiBaseUrl('https://api.example.com/v1').valid).toBe(true)
+      expect(validateAiBaseUrl('http://localhost:11434/v1').valid).toBe(true)
+      expect(validateAiBaseUrl('http://127.0.0.1:1234/v1').valid).toBe(true)
+      expect(validateAiBaseUrl('http://api.example.com/v1').valid).toBe(false)
+      expect(validateAiBaseUrl('ftp://api.example.com/v1').valid).toBe(false)
+
+      expect(escapeTelegramHtml('<script>alert("x")</script> & <b>hi</b>')).toBe(
+        '&lt;script&gt;alert("x")&lt;/script&gt; &amp; &lt;b&gt;hi&lt;/b&gt;'
+      )
     })
   })
 
