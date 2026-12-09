@@ -45,15 +45,6 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build Vue + Vite production bundle
-        run: npm run build
-
-      - name: Setup Java 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
       - name: Determine release version
         id: version
         env:
@@ -85,6 +76,22 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "Resolved release version: ${TAG} (versionName=${VER})"
+
+      - name: Sync appVersion.ts with resolved release version
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          printf "export const CURRENT_APP_VERSION = '%s'\n" "$APP_VERSION" > src/constants/appVersion.ts
+          cat src/constants/appVersion.ts
+
+      - name: Build Vue + Vite production bundle
+        run: npm run build
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
 
       - name: Add Android platform if missing
         env:

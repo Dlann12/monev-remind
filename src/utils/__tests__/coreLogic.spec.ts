@@ -35,6 +35,7 @@ import {
   isNewerVersion
 } from '@/services/updateService'
 import {
+  fetchAvailableAiModels,
   generateMonevWithAi,
   isAiConfigReady,
   parseAiMonevJson
@@ -753,6 +754,61 @@ describe('Offline Monev Auto-Generator', () => {
       expect(result.activity_log.length).toBeGreaterThanOrEqual(MONEV_MIN_CHARS)
       expect(result.lesson_learned.length).toBeGreaterThanOrEqual(MONEV_MIN_CHARS)
       expect(result.obstacles.length).toBeGreaterThanOrEqual(MONEV_MIN_CHARS)
+    })
+
+    it('fetches available models dynamically from Gemini API using user API key', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          models: [
+            {
+              name: 'models/gemini-2.5-flash',
+              displayName: 'Gemini 2.5 Flash',
+              supportedGenerationMethods: ['generateContent']
+            },
+            {
+              name: 'models/text-embedding-004',
+              displayName: 'Embedding',
+              supportedGenerationMethods: ['embedContent']
+            }
+          ]
+        })
+      })
+      vi.stubGlobal('fetch', mockFetch)
+
+      const res = await fetchAvailableAiModels({
+        provider: 'gemini',
+        apiKey: 'AIzaTestKey',
+        baseUrl: ''
+      })
+
+      expect(res.ok).toBe(true)
+      expect(res.models).toHaveLength(1)
+      expect(res.models[0]?.id).toBe('gemini-2.5-flash')
+    })
+
+    it('fetches available chat models from OpenAI-compatible /models endpoint', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: [
+            { id: 'gpt-4o-mini' },
+            { id: 'gpt-4.1-mini' },
+            { id: 'text-embedding-3-small' },
+            { id: 'tts-1' }
+          ]
+        })
+      })
+      vi.stubGlobal('fetch', mockFetch)
+
+      const res = await fetchAvailableAiModels({
+        provider: 'openai',
+        apiKey: 'sk-test',
+        baseUrl: 'https://api.openai.com/v1'
+      })
+
+      expect(res.ok).toBe(true)
+      expect(res.models.map((m) => m.id)).toEqual(['gpt-4.1-mini', 'gpt-4o-mini'])
     })
   })
 

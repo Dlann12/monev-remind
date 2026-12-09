@@ -1,3 +1,4 @@
+import { App as CapacitorApp } from '@capacitor/app'
 import { isNativePlatform } from '@/services/capacitorBridge'
 import { MonevSync } from '@/services/monevPortalService'
 import { CURRENT_APP_VERSION } from '@/constants/appVersion'
@@ -116,14 +117,34 @@ export function isNewerVersion(remoteVer: string, currentVer: string): boolean {
 }
 
 /**
+ * Reads the true installed APK versionName on native Android via @capacitor/app,
+ * falling back to CURRENT_APP_VERSION on web or if unavailable.
+ */
+export async function getInstalledAppVersion(): Promise<string> {
+  if (isNativePlatform()) {
+    try {
+      const info = await CapacitorApp.getInfo()
+      const nativeVer = (info?.version || '').trim().replace(/^v/i, '')
+      if (/^\d+\.\d+\.\d+/.test(nativeVer)) {
+        return nativeVer
+      }
+    } catch {
+      // Fallback to bundled constant
+    }
+  }
+  return CURRENT_APP_VERSION
+}
+
+/**
  * Checks GitHub Releases API for newer Android APK version of MagangHub Reminder.
  * Ignores non-app releases (e.g. browser extension, Vercel/web, or releases without an APK).
  */
 export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
+  const installedVersion = await getInstalledAppVersion()
   const fallbackInfo: AppUpdateInfo = {
     hasUpdate: false,
-    currentVersion: CURRENT_APP_VERSION,
-    latestVersion: CURRENT_APP_VERSION,
+    currentVersion: installedVersion,
+    latestVersion: installedVersion,
     downloadUrl: '',
     releaseName: '',
     releaseNotes: '',
@@ -160,7 +181,7 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
       return fallbackInfo
     }
 
-    const hasUpdate = isNewerVersion(latestVersion, CURRENT_APP_VERSION)
+    const hasUpdate = isNewerVersion(latestVersion, installedVersion)
 
     const apkAsset = (eligibleRelease.assets || []).find(
       (asset) =>
@@ -175,7 +196,7 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
 
     return {
       hasUpdate,
-      currentVersion: CURRENT_APP_VERSION,
+      currentVersion: installedVersion,
       latestVersion,
       downloadUrl,
       releaseName: eligibleRelease.name || `MagangHub Reminder v${latestVersion}`,
