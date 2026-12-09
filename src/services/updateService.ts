@@ -41,9 +41,10 @@ interface GitHubReleasePayload {
 
 const APP_SEMVER_TAG_REGEX = /^v?\d+\.\d+\.\d+$/i
 const NON_APP_UPDATE_MARKER_REGEX =
-  /(\[skip-app-update\]|\[no-app-update\]|\[extension-only\]|<!--\s*app-update\s*:\s*false\s*-->|<!--\s*release-scope\s*:\s*(extension|web|vercel|docs)\s*-->)/i
+  /(\[skip-app-update\]|\[no-app-update\]|\[extension-only\]|\[web-only\]|<!--\s*app-update\s*:\s*false\s*-->|<!--\s*release-scope\s*:\s*(extension|web|vercel|pwa|docs|ci)\s*-->)/i
+const NON_APP_TITLE_REGEX = /\b(extension|ekstensi|chrome|browser|vercel|pwa|web|docs)\b/i
 const NON_APP_CHANGE_SUMMARY_REGEX =
-  /perubahan utama\s*:\s*[^\n]*(extension|vercel|pwa|readme|docs)/i
+  /perubahan utama\s*:\s*[^\n]*(extension|ekstensi|browser|chrome|vercel|pwa|web|readme|docs|workflow|ci\b)/i
 const APP_CHANGE_KEYWORD_REGEX =
   /(android|apk|alarm|notifikasi|notification|auto[- ]?isi|auto[- ]?generate|ai model|monev|quick[- ]?fill|jadwal|schedule|profile|foto|avatar)/i
 
@@ -66,15 +67,26 @@ export function isAndroidAppRelease(release: GitHubReleasePayload): boolean {
   )
   if (!hasApkAsset) return false
 
-  const combinedText = `${release.name || ''}\n${release.body || ''}`
+  const releaseTitle = (release.name || '').trim()
+  const releaseBody = release.body || ''
+  const combinedText = `${releaseTitle}\n${releaseBody}`
+
   if (NON_APP_UPDATE_MARKER_REGEX.test(combinedText)) return false
 
-  // Skip auto-generated releases whose sole change is extension/Vercel/PWA/docs
+  // Skip if release title explicitly targets extension/web/vercel/pwa/docs
+  if (
+    NON_APP_TITLE_REGEX.test(releaseTitle) &&
+    !APP_CHANGE_KEYWORD_REGEX.test(releaseTitle)
+  ) {
+    return false
+  }
+
+  // Skip auto-generated releases whose sole change is extension/Vercel/PWA/web/docs/CI
+  const summaryLine =
+    releaseBody.match(/perubahan utama\s*:\s*[^\n]*/i)?.[0] || ''
   if (
     NON_APP_CHANGE_SUMMARY_REGEX.test(combinedText) &&
-    !APP_CHANGE_KEYWORD_REGEX.test(
-      (release.body || '').match(/perubahan utama\s*:\s*[^\n]*/i)?.[0] || ''
-    )
+    !APP_CHANGE_KEYWORD_REGEX.test(summaryLine)
   ) {
     return false
   }
