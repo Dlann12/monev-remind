@@ -18,8 +18,69 @@ export interface UpdateInstallResult {
   error?: string
 }
 
+export const GITHUB_REPO_RELEASES_URL =
+  'https://api.github.com/repos/Dlann12/monev-remind/releases?per_page=15'
 export const GITHUB_REPO_LATEST_RELEASE_URL =
   'https://api.github.com/repos/Dlann12/monev-remind/releases/latest'
+
+interface GitHubReleaseAsset {
+  name?: string
+  browser_download_url?: string
+}
+
+interface GitHubReleasePayload {
+  tag_name?: string
+  name?: string
+  body?: string
+  published_at?: string
+  html_url?: string
+  draft?: boolean
+  prerelease?: boolean
+  assets?: GitHubReleaseAsset[]
+}
+
+const APP_SEMVER_TAG_REGEX = /^v?\d+\.\d+\.\d+$/i
+const NON_APP_UPDATE_MARKER_REGEX =
+  /(\[skip-app-update\]|\[no-app-update\]|\[extension-only\]|<!--\s*app-update\s*:\s*false\s*-->|<!--\s*release-scope\s*:\s*(extension|web|vercel|docs)\s*-->)/i
+const NON_APP_CHANGE_SUMMARY_REGEX =
+  /perubahan utama\s*:\s*[^\n]*(extension|vercel|pwa|readme|docs)/i
+const APP_CHANGE_KEYWORD_REGEX =
+  /(android|apk|alarm|notifikasi|notification|auto[- ]?isi|auto[- ]?generate|ai model|monev|quick[- ]?fill|jadwal|schedule|profile|foto|avatar)/i
+
+/**
+ * Determines whether a GitHub release represents an actual Android App APK update
+ * rather than an extension-only, web/Vercel-only, or documentation release.
+ */
+export function isAndroidAppRelease(release: GitHubReleasePayload): boolean {
+  if (!release || release.draft || release.prerelease) return false
+
+  const tag = (release.tag_name || '').trim()
+  if (!APP_SEMVER_TAG_REGEX.test(tag)) return false
+
+  const assets = Array.isArray(release.assets) ? release.assets : []
+  const hasApkAsset = assets.some(
+    (asset) =>
+      typeof asset?.name === 'string' &&
+      asset.name.toLowerCase().endsWith('.apk') &&
+      Boolean(asset.browser_download_url)
+  )
+  if (!hasApkAsset) return false
+
+  const combinedText = `${release.name || ''}\n${release.body || ''}`
+  if (NON_APP_UPDATE_MARKER_REGEX.test(combinedText)) return false
+
+  // Skip auto-generated releases whose sole change is extension/Vercel/PWA/docs
+  if (
+    NON_APP_CHANGE_SUMMARY_REGEX.test(combinedText) &&
+    !APP_CHANGE_KEYWORD_REGEX.test(
+      (release.body || '').match(/perubahan utama\s*:\s*[^\n]*/i)?.[0] || ''
+    )
+  ) {
+    return false
+  }
+
+  return true
+}
 
 /**
  * Compares two semantic version strings (e.g. '1.3.0' vs '1.2.2').
@@ -43,7 +104,8 @@ export function isNewerVersion(remoteVer: string, currentVer: string): boolean {
 }
 
 /**
- * Checks GitHub Releases API for newer version of MagangHub Reminder.
+ * Checks GitHub Releases API for newer Android APK version of MagangHub Reminder.
+ * Ignores non-app releases (e.g. browser extension, Vercel/web, or releases without an APK).
  */
 export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
   const fallbackInfo: AppUpdateInfo = {
@@ -57,7 +119,7 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
   }
 
   try {
-    const res = await fetch(GITHUB_REPO_LATEST_RELEASE_URL, {
+    const res = await fetch(GITHUB_REPO_RELEASES_URL, {
       headers: {
         Accept: 'application/vnd.github.v3+json'
       }
@@ -67,8 +129,19 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
       return fallbackInfo
     }
 
-    const data = await res.json()
-    const tag = (data.tag_name || '').trim()
+    const raw = await res.json()
+    const releases: GitHubReleasePayload[] = Array.isArray(raw)
+      ? raw
+      : raw && typeof raw === 'object'
+        ? [raw as GitHubReleasePayload]
+        : []
+
+    const eligibleRelease = releases.find((rel) => isAndroidAppRelease(rel))
+    if (!eligibleRelease) {
+      return fallbackInfo
+    }
+
+    const tag = (eligibleRelease.tag_name || '').trim()
     const latestVersion = tag.replace(/^v/i, '')
 
     if (!tag || !latestVersion) {
@@ -77,20 +150,15 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
 
     const hasUpdate = isNewerVersion(latestVersion, CURRENT_APP_VERSION)
 
-    let downloadUrl = ''
-    if (Array.isArray(data.assets)) {
-      const apkAsset = data.assets.find(
-        (asset: { name?: string; browser_download_url?: string }) =>
-          typeof asset.name === 'string' &&
-          asset.name.toLowerCase().endsWith('.apk')
-      )
-      if (apkAsset?.browser_download_url) {
-        downloadUrl = apkAsset.browser_download_url
-      }
-    }
-
+    const apkAsset = (eligibleRelease.assets || []).find(
+      (asset) =>
+        typeof asset.name === 'string' &&
+        asset.name.toLowerCase().endsWith('.apk') &&
+        Boolean(asset.browser_download_url)
+    )
+    const downloadUrl = apkAsset?.browser_download_url || ''
     if (!downloadUrl) {
-      downloadUrl = data.html_url || ''
+      return fallbackInfo
     }
 
     return {
@@ -98,9 +166,9 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
       currentVersion: CURRENT_APP_VERSION,
       latestVersion,
       downloadUrl,
-      releaseName: data.name || `MagangHub Reminder v${latestVersion}`,
-      releaseNotes: data.body || '',
-      publishedAt: data.published_at || ''
+      releaseName: eligibleRelease.name || `MagangHub Reminder v${latestVersion}`,
+      releaseNotes: eligibleRelease.body || '',
+      publishedAt: eligibleRelease.published_at || ''
     }
   } catch {
     return fallbackInfo

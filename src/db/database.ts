@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie'
 import type {
+  AiModelConfig,
   AlarmRule,
   InternProfile,
   MonevRecord,
@@ -28,6 +29,14 @@ export class MagangHubDB extends Dexie {
 
 export const db = new MagangHubDB()
 
+export const DEFAULT_AI_CONFIG: AiModelConfig = {
+  provider: 'offline',
+  apiKey: '',
+  baseUrl: '',
+  model: '',
+  customPrompt: ''
+}
+
 export const DEFAULT_PROFILE: InternProfile = {
   id: 'default',
   portalUserId: '',
@@ -45,7 +54,8 @@ export const DEFAULT_PROFILE: InternProfile = {
   portalSyncState: 'disconnected',
   lastPortalSyncAt: null,
   lastPortalSyncNote: 'Belum terhubung ke akun Monev MagangHub',
-  portalAccessToken: ''
+  portalAccessToken: '',
+  aiConfig: { ...DEFAULT_AI_CONFIG }
 }
 
 export const DEFAULT_SCHEDULE: ScheduleConfig = {

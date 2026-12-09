@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
 import {
+  generateMonevWithAi,
+  getAiProviderPreset,
+  isAiConfigReady
+} from '@/services/aiGeneratorService'
+import {
   MONEV_MIN_CHARS,
   normalizeDailyLogDraftForSubmit,
   type LatestDailyLogDraft
 } from '@/services/monevPortalService'
+import type { AiModelConfig } from '@/types/app'
 import { formatIndonesianDate } from '@/utils/dateTime'
 import {
   generateMonevFromShortActivity,
@@ -17,10 +23,12 @@ interface Props {
   isSubmitting: boolean
   profileRole?: string
   profileCompany?: string
+  aiConfig?: AiModelConfig
 }
 
 interface Emits {
   close: []
+  openAiSettings: []
   submit: [draft: LatestDailyLogDraft]
 }
 
@@ -38,7 +46,16 @@ const shortObstacle = shallowRef('')
 const selectedCategory = shallowRef<MonevActivityCategory>('auto')
 const variantCounter = shallowRef(0)
 const hasGenerated = shallowRef(false)
+const isGeneratingAi = shallowRef(false)
 const generatorNotice = shallowRef('')
+const aiReady = computed(() => isAiConfigReady(props.aiConfig))
+const useAiEngine = shallowRef(isAiConfigReady(props.aiConfig))
+const activeAiLabel = computed(() => {
+  if (!props.aiConfig || props.aiConfig.provider === 'offline') return 'Offline Bawaan'
+  const preset = getAiProviderPreset(props.aiConfig.provider)
+  const model = (props.aiConfig.model || preset.defaultModel).trim()
+  return model ? `${preset.label} (${model})` : preset.label
+})
 
 const activityLog = shallowRef(props.initialDraft?.activity_log ?? '')
 const lessonLearned = shallowRef(props.initialDraft?.lesson_learned ?? '')
@@ -78,7 +95,8 @@ function switchMode(nextMode: QuickFillMode) {
   }
 }
 
-function handleGenerate(shuffle = false) {
+async function handleGenerate(shuffle = false) {
+  if (isGeneratingAi.value) return
   const input = shortActivity.value.trim()
   if (!input) {
     generatorNotice.value = 'Tulis kegiatan singkat hari ini terlebih dahulu.'
@@ -87,6 +105,47 @@ function handleGenerate(shuffle = false) {
   if (shuffle) {
     variantCounter.value = (variantCounter.value + 1) % 3
   }
+
+  if (useAiEngine.value && props.aiConfig && aiReady.value) {
+    isGeneratingAi.value = true
+    generatorNotice.value = `Menyusun kalimat Monev menggunakan ${activeAiLabel.value}...`
+    try {
+      const generated = await generateMonevWithAi({
+        config: props.aiConfig,
+        shortActivity: input,
+        shortObstacle: shortObstacle.value.trim(),
+        category: selectedCategory.value,
+        role: props.profileRole,
+        company: props.profileCompany,
+        variant: variantCounter.value
+      })
+      activityLog.value = generated.activity_log
+      lessonLearned.value = generated.lesson_learned
+      obstacles.value = generated.obstacles
+      hasGenerated.value = true
+      generatorNotice.value = `Berhasil disusun dengan AI (${activeAiLabel.value}). Silakan tinjau atau langsung kirim.`
+      return
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungi API AI'
+      const fallback = generateMonevFromShortActivity({
+        shortActivity: input,
+        shortObstacle: shortObstacle.value.trim(),
+        category: selectedCategory.value,
+        role: props.profileRole,
+        company: props.profileCompany,
+        variant: variantCounter.value
+      })
+      activityLog.value = fallback.activity_log
+      lessonLearned.value = fallback.lesson_learned
+      obstacles.value = fallback.obstacles
+      hasGenerated.value = true
+      generatorNotice.value = `API AI gagal (${msg}). Dialihkan otomatis ke generator offline.`
+      return
+    } finally {
+      isGeneratingAi.value = false
+    }
+  }
+
   const generated = generateMonevFromShortActivity({
     shortActivity: input,
     shortObstacle: shortObstacle.value.trim(),
@@ -99,7 +158,7 @@ function handleGenerate(shuffle = false) {
   lessonLearned.value = generated.lesson_learned
   obstacles.value = generated.obstacles
   hasGenerated.value = true
-  generatorNotice.value = `Kalimat Monev otomatis dibuat (Variasi #${variantCounter.value + 1}). Silakan tinjau atau langsung kirim.`
+  generatorNotice.value = `Kalimat Monev offline dibuat (Variasi #${variantCounter.value + 1}). Silakan tinjau atau langsung kirim.`
 }
 
 function handleRestoreYesterday() {
@@ -121,14 +180,14 @@ function handleAutoPad() {
   obstacles.value = normalized.obstacles
 }
 
-function handleSubmit() {
-  if (props.isSubmitting) return
+async function handleSubmit() {
+  if (props.isSubmitting || isGeneratingAi.value) return
   if (
     mode.value === 'generate' &&
     !activityLog.value.trim() &&
     shortActivity.value.trim()
   ) {
-    handleGenerate(false)
+    await handleGenerate(false)
   }
   const normalized = normalizeDailyLogDraftForSubmit({
     sourceDate: mode.value === 'copy' ? props.initialDraft?.sourceDate ?? '' : '',
@@ -208,6 +267,44 @@ function handleSubmit() {
           v-if="mode === 'generate'"
           class="rounded-2xl bg-surface-container-low p-3.5 space-y-3 border border-outline-variant/30"
         >
+          <!-- Engine indicator & AI toggle -->
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span
+                class="material-symbols-outlined text-[16px]"
+                :class="useAiEngine && aiReady ? 'text-primary' : 'text-on-surface-variant'"
+              >
+                {{ useAiEngine && aiReady ? 'smart_toy' : 'offline_bolt' }}
+              </span>
+              <span class="font-label-sm text-label-sm text-on-surface font-medium truncate">
+                {{ useAiEngine && aiReady ? activeAiLabel : 'Mode Offline Bawaan' }}
+              </span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button
+                v-if="aiReady"
+                type="button"
+                class="px-2 py-0.5 rounded-full font-label-sm text-label-sm border transition-colors"
+                :class="
+                  useAiEngine
+                    ? 'bg-primary/10 border-primary/30 text-primary'
+                    : 'bg-surface-container-lowest border-outline-variant/50 text-on-surface-variant'
+                "
+                @click="useAiEngine = !useAiEngine"
+              >
+                {{ useAiEngine ? 'Pakai Offline' : 'Pakai AI' }}
+              </button>
+              <button
+                type="button"
+                class="px-2 py-0.5 rounded-full font-label-sm text-label-sm bg-surface-container-lowest border border-outline-variant/50 text-primary flex items-center gap-1"
+                @click="emit('openAiSettings')"
+              >
+                <span class="material-symbols-outlined text-[13px]">tune</span>
+                <span>{{ aiReady ? 'Ganti Model' : 'Pakai API AI' }}</span>
+              </button>
+            </div>
+          </div>
+
           <div>
             <label
               for="qf-short-activity"
@@ -216,7 +313,11 @@ function handleSubmit() {
               Kegiatan Singkat Hari Ini
             </label>
             <p class="font-body-sm text-body-sm text-on-surface-variant mt-0.5">
-              Cukup ketik 1 kalimat singkat, aplikasi langsung menyusun 3 paragraf Monev formal (&gt;100 karakter) secara offline.
+              {{
+                useAiEngine && aiReady
+                  ? 'Ketik kegiatan singkat, model AI pilihanmu akan menyusun 3 paragraf Monev formal (>100 karakter).'
+                  : 'Cukup ketik 1 kalimat singkat, aplikasi langsung menyusun 3 paragraf Monev formal (>100 karakter) secara offline.'
+              }}
             </p>
             <textarea
               id="qf-short-activity"
@@ -263,16 +364,31 @@ function handleSubmit() {
           <div class="flex gap-2">
             <button
               type="button"
-              class="flex-1 py-2.5 px-3 rounded-xl bg-secondary text-on-secondary font-label-md text-label-md flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform"
+              class="flex-1 py-2.5 px-3 rounded-xl bg-secondary text-on-secondary font-label-md text-label-md flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform disabled:opacity-60"
+              :disabled="isGeneratingAi"
               @click="handleGenerate(false)"
             >
-              <span class="material-symbols-outlined text-[18px]">auto_awesome</span>
-              <span>Generate Kalimat Monev</span>
+              <span
+                class="material-symbols-outlined text-[18px]"
+                :class="{ 'animate-spin': isGeneratingAi }"
+              >
+                {{ isGeneratingAi ? 'progress_activity' : 'auto_awesome' }}
+              </span>
+              <span>
+                {{
+                  isGeneratingAi
+                    ? 'Menyusun dengan AI...'
+                    : useAiEngine && aiReady
+                      ? 'Generate dengan AI'
+                      : 'Generate Kalimat Monev'
+                }}
+              </span>
             </button>
             <button
               v-if="hasGenerated"
               type="button"
-              class="py-2.5 px-3 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-primary font-label-md text-label-md flex items-center justify-center gap-1 active:scale-[0.98] transition-transform"
+              class="py-2.5 px-3 rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-primary font-label-md text-label-md flex items-center justify-center gap-1 active:scale-[0.98] transition-transform disabled:opacity-60"
+              :disabled="isGeneratingAi"
               @click="handleGenerate(true)"
             >
               <span class="material-symbols-outlined text-[17px]">shuffle</span>

@@ -15,6 +15,7 @@ import UpdatePromptModal from '@/components/modals/UpdatePromptModal.vue'
 import CustomNotificationModal from '@/components/modals/CustomNotificationModal.vue'
 import { useMagangStore } from '@/composables/useMagangStore'
 import { useReminderEngine } from '@/composables/useReminderEngine'
+import { isNativePlatform } from '@/services/capacitorBridge'
 import { checkForAppUpdate, type AppUpdateInfo } from '@/services/updateService'
 import type { LatestDailyLogDraft } from '@/services/monevPortalService'
 import type { AlarmRule, AppTab } from '@/types/app'
@@ -67,8 +68,10 @@ async function handleCheckForUpdate(manual = false) {
 }
 
 onMounted(() => {
-  // Check for app update in the background when app loads
-  handleCheckForUpdate(false)
+  // Only auto-check for Android APK updates on native Android app
+  if (isNativePlatform()) {
+    handleCheckForUpdate(false)
+  }
 })
 
 async function handleSyncNow() {
@@ -272,7 +275,14 @@ async function handleTestAlarm() {
         :is-submitting="store.isAutoFilling.value"
         :profile-role="store.profile.value.role"
         :profile-company="store.profile.value.company"
+        :ai-config="store.profile.value.aiConfig"
         @close="isQuickFillOpen = false"
+        @open-ai-settings="
+          () => {
+            isQuickFillOpen = false
+            activeTab = 'jadwal-alarm'
+          }
+        "
         @submit="handleQuickFillSubmit"
       />
 
