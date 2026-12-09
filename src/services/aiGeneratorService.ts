@@ -417,38 +417,229 @@ export async function paraphraseMonevWithAi(
 }
 
 /**
+ * Fetches available models directly from the provider API using the user's API key,
+ * simultaneously verifying that the API key & endpoint are valid.
+ */
+export async function fetchAvailableAiModels(
+  config: Pick<AiModelConfig, 'provider' | 'apiKey' | 'baseUrl'>
+): Promise<{ ok: boolean; models: AiModelOption[]; message: string }> {
+  if (config.provider === 'offline') {
+    return {
+      ok: true,
+      models: [],
+      message: 'Mode Offline Bawaan aktif (tidak memerlukan koneksi API).'
+    }
+  }
+
+  const preset = getAiProviderPreset(config.provider)
+  const apiKey = config.apiKey.trim()
+  const baseUrl = (config.baseUrl || preset.defaultBaseUrl)
+    .trim()
+    .replace(/\/+$/, '')
+
+  if (preset.requiresApiKey && !apiKey) {
+    return {
+      ok: false,
+      models: [],
+      message: `Masukkan API Key ${preset.label} terlebih dahulu.`
+    }
+  }
+  if (config.provider === 'custom' && !baseUrl) {
+    return {
+      ok: false,
+      models: [],
+      message: 'Masukkan Base URL endpoint terlebih dahulu.'
+    }
+  }
+
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), 20000)
+
+  try {
+    if (config.provider === 'gemini') {
+      const endpoint = `${baseUrl || 'https://generativelanguage.googleapis.com/v1beta'}/models?key=${encodeURIComponent(apiKey)}`
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        signal: controller.signal
+      })
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '')
+        const hint =
+          res.status === 400 || res.status === 401 || res.status === 403
+            ? 'API Key Gemini tidak valid atau ditolak.'
+            : `Gemini API HTTP ${res.status}: ${errText.slice(0, 120)}`
+        return { ok: false, models: [], message: hint }
+      }
+
+      const data = (await res.json()) as {
+        models?: Array<{
+          name?: string
+          displayName?: string
+          supportedGenerationMethods?: string[]
+        }>
+      }
+
+      const fetched = (data.models || [])
+        .filter((m) => {
+          const methods = m.supportedGenerationMethods || []
+          const id = (m.name || '').replace(/^models\//, '')
+          return (
+            methods.includes('generateContent') &&
+            Boolean(id) &&
+            !/embedding|aqa|imagen|veo/i.test(id)
+          )
+        })
+        .map((m) => {
+          const id = (m.name || '').replace(/^models\//, '')
+          const display = (m.displayName || '').trim()
+          return {
+            id,
+            label: display && display !== id ? `${display} (${id})` : id
+          }
+        })
+        .sort((a, b) => {
+          const aScore = /gemini-2\.5-flash/i.test(a.id)
+            ? 0
+            : /gemini-2\.5/i.test(a.id)
+              ? 1
+              : /gemini-2\.0-flash/i.test(a.id)
+                ? 2
+                : /gemini/i.test(a.id)
+                  ? 3
+                  : 4
+          const bScore = /gemini-2\.5-flash/i.test(b.id)
+            ? 0
+            : /gemini-2\.5/i.test(b.id)
+              ? 1
+              : /gemini-2\.0-flash/i.test(b.id)
+                ? 2
+                : /gemini/i.test(b.id)
+                  ? 3
+                  : 4
+          if (aScore !== bScore) return aScore - bScore
+          return a.id.localeCompare(b.id)
+        })
+
+      if (fetched.length === 0) {
+        return {
+          ok: false,
+          models: [],
+          message: 'Koneksi terhubung, tetapi tidak ada model teks yang tersedia untuk API Key ini.'
+        }
+      }
+
+      return {
+        ok: true,
+        models: fetched,
+        message: `Koneksi berhasil! Ditemukan ${fetched.length} model Gemini tersedia.`
+      }
+    }
+
+    // OpenAI-compatible GET /models
+    const cleanBase = baseUrl.replace(/\/chat\/completions$/i, '')
+    const endpoint = `${cleanBase}/models`
+    const headers: Record<string, string> = {}
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`
+    }
+    if (config.provider === 'openrouter') {
+      headers['HTTP-Referer'] = 'https://monev.maganghub.kemnaker.go.id'
+      headers['X-Title'] = 'MagangHub Monev Reminder'
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers,
+      signal: controller.signal
+    })
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '')
+      const hint =
+        res.status === 401 || res.status === 403
+          ? `API Key ${preset.label} tidak valid atau tidak memiliki akses.`
+          : `API HTTP ${res.status}: ${errText.slice(0, 120)}`
+      return { ok: false, models: [], message: hint }
+    }
+
+    const data = (await res.json()) as {
+      data?: Array<{ id?: string; name?: string }>
+      models?: Array<{ id?: string; name?: string }>
+    }
+    const rawList = Array.isArray(data.data)
+      ? data.data
+      : Array.isArray(data.models)
+        ? data.models
+        : []
+
+    let fetched: AiModelOption[] = rawList
+      .map((item) => {
+        const id = (item.id || item.name || '').trim()
+        const name = (item.name || '').trim()
+        return {
+          id,
+          label: name && name !== id ? `${name} (${id})` : id
+        }
+      })
+      .filter((m) => Boolean(m.id))
+
+    if (config.provider === 'openai') {
+      const chatOnly = fetched.filter(
+        (m) =>
+          /^(gpt-|o1|o3|o4|chatgpt)/i.test(m.id) &&
+          !/audio|realtime|transcribe|tts|image|search|instruct/i.test(m.id)
+      )
+      if (chatOnly.length > 0) fetched = chatOnly
+    } else if (config.provider === 'groq') {
+      const textOnly = fetched.filter(
+        (m) => !/whisper|tts|playai|guard|prompt-guard/i.test(m.id)
+      )
+      if (textOnly.length > 0) fetched = textOnly
+    }
+
+    fetched.sort((a, b) => a.id.localeCompare(b.id))
+
+    if (fetched.length === 0) {
+      return {
+        ok: false,
+        models: [],
+        message: 'Koneksi berhasil, tetapi endpoint tidak mengembalikan daftar model.'
+      }
+    }
+
+    return {
+      ok: true,
+      models: fetched,
+      message: `Koneksi berhasil! Ditemukan ${fetched.length} model tersedia.`
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        ok: false,
+        models: [],
+        message: 'Koneksi ke API timeout (>20 detik).'
+      }
+    }
+    return {
+      ok: false,
+      models: [],
+      message:
+        err instanceof Error
+          ? err.message
+          : 'Gagal terhubung ke API model AI.'
+    }
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
+/**
  * Verifies that the configured AI API credentials and model respond properly.
  */
 export async function testAiModelConnection(
   config: AiModelConfig
 ): Promise<{ ok: boolean; message: string }> {
-  if (config.provider === 'offline') {
-    return { ok: true, message: 'Mode Offline Bawaan aktif (tidak memerlukan koneksi API).' }
-  }
-  if (!isAiConfigReady(config)) {
-    return {
-      ok: false,
-      message:
-        config.provider === 'custom'
-          ? 'Lengkapi Base URL dan Nama Model terlebih dahulu.'
-          : 'Lengkapi API Key dan Nama Model terlebih dahulu.'
-    }
-  }
-  try {
-    const raw = await callAiModelText(
-      config,
-      'Balas HANYA JSON: {"activity_log":"ok","lesson_learned":"ok","obstacles":"ok"}',
-      'Tes koneksi singkat.'
-    )
-    const parsed = parseAiMonevJson(raw)
-    if (parsed) {
-      return { ok: true, message: `Koneksi ke model ${config.model || getAiProviderPreset(config.provider).defaultModel} berhasil!` }
-    }
-    return { ok: true, message: 'API terhubung dan merespons dengan baik.' }
-  } catch (err) {
-    return {
-      ok: false,
-      message: err instanceof Error ? err.message : 'Gagal terhubung ke API model AI.'
-    }
-  }
+  const res = await fetchAvailableAiModels(config)
+  return { ok: res.ok, message: res.message }
 }

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { CURRENT_APP_VERSION } from '@/constants/appVersion'
+import { getInstalledAppVersion } from '@/services/updateService'
 import {
   AI_PROVIDER_PRESETS,
+  fetchAvailableAiModels,
   getAiProviderPreset,
   isAiConfigReady,
-  testAiModelConnection
+  type AiModelOption
 } from '@/services/aiGeneratorService'
 import {
   isNativePlatform,
@@ -71,6 +73,12 @@ const aiApiKey = shallowRef(props.profile.aiConfig?.apiKey ?? '')
 const aiBaseUrl = shallowRef(props.profile.aiConfig?.baseUrl ?? '')
 const aiModel = shallowRef(props.profile.aiConfig?.model ?? '')
 const aiCustomPrompt = shallowRef(props.profile.aiConfig?.customPrompt ?? '')
+const fetchedAiModels = shallowRef<AiModelOption[]>(
+  props.profile.aiConfig?.model && props.profile.aiConfig?.provider !== 'offline'
+    ? [{ id: props.profile.aiConfig.model, label: props.profile.aiConfig.model }]
+    : []
+)
+const isAiVerified = shallowRef(isAiConfigReady(props.profile.aiConfig))
 const isCustomModelManual = shallowRef(false)
 const showAiKey = shallowRef(false)
 const isTestingAi = shallowRef(false)
@@ -80,33 +88,28 @@ const aiStatusError = shallowRef(false)
 const selectedAiPreset = computed(() => getAiProviderPreset(aiProvider.value))
 const isProfileAiActive = computed(() => isAiConfigReady(props.profile.aiConfig))
 
-// Detect if initially saved model is outside the preset dropdown list
-const initialPreset = getAiProviderPreset(aiProvider.value)
-if (
-  aiModel.value &&
-  initialPreset.models.length > 0 &&
-  !initialPreset.models.some((m) => m.id === aiModel.value)
-) {
-  isCustomModelManual.value = true
-}
-
 const aiModelSelectValue = computed(() => {
   if (isCustomModelManual.value) return '__custom__'
-  const preset = selectedAiPreset.value
-  if (preset.models.some((m) => m.id === aiModel.value)) {
+  if (fetchedAiModels.value.some((m) => m.id === aiModel.value)) {
     return aiModel.value
   }
-  return preset.defaultModel
+  return fetchedAiModels.value[0]?.id ?? ''
 })
+
+function resetAiVerification() {
+  isAiVerified.value = false
+  fetchedAiModels.value = []
+  isCustomModelManual.value = false
+  aiModel.value = ''
+  aiStatusMsg.value = ''
+  aiStatusError.value = false
+}
 
 function handleAiProviderChange(nextProvider: AiProviderType) {
   aiProvider.value = nextProvider
   const preset = getAiProviderPreset(nextProvider)
   aiBaseUrl.value = preset.defaultBaseUrl
-  aiModel.value = preset.defaultModel
-  isCustomModelManual.value = false
-  aiStatusMsg.value = ''
-  aiStatusError.value = false
+  resetAiVerification()
 }
 
 function handleAiModelSelectChange(value: string) {
@@ -125,38 +128,69 @@ function buildCurrentAiConfig() {
     provider: aiProvider.value,
     apiKey: aiApiKey.value.trim(),
     baseUrl: (aiBaseUrl.value.trim() || preset.defaultBaseUrl).trim(),
-    model: (aiModel.value.trim() || preset.defaultModel).trim(),
+    model: aiModel.value.trim(),
     customPrompt: aiCustomPrompt.value.trim()
   }
 }
 
+async function handleVerifyAndLoadModels() {
+  if (isTestingAi.value) return
+  isTestingAi.value = true
+  aiStatusMsg.value = 'Memeriksa API Key & memuat daftar model...'
+  aiStatusError.value = false
+  try {
+    const res = await fetchAvailableAiModels({
+      provider: aiProvider.value,
+      apiKey: aiApiKey.value.trim(),
+      baseUrl: aiBaseUrl.value.trim()
+    })
+    aiStatusError.value = !res.ok
+    aiStatusMsg.value = res.message
+    if (res.ok && res.models.length > 0) {
+      fetchedAiModels.value = res.models
+      isAiVerified.value = true
+      isCustomModelManual.value = false
+      const presetDefault = getAiProviderPreset(aiProvider.value).defaultModel
+      const preferred =
+        res.models.find((m) => m.id === aiModel.value) ||
+        res.models.find((m) => m.id === presetDefault) ||
+        res.models[0]
+      aiModel.value = preferred?.id ?? ''
+    } else {
+      isAiVerified.value = false
+      fetchedAiModels.value = []
+    }
+  } finally {
+    isTestingAi.value = false
+  }
+}
+
 function saveAiConfig() {
+  if (aiProvider.value !== 'offline') {
+    if (!isAiVerified.value) {
+      aiStatusError.value = true
+      aiStatusMsg.value = 'Silakan klik "Cek Koneksi & Muat Model" terlebih dahulu.'
+      return
+    }
+    if (!aiModel.value.trim()) {
+      aiStatusError.value = true
+      aiStatusMsg.value = 'Pilih salah satu model AI terlebih dahulu.'
+      return
+    }
+  }
   const nextConfig = buildCurrentAiConfig()
   emit('updateProfile', { aiConfig: nextConfig })
   aiStatusError.value = false
   aiStatusMsg.value =
     nextConfig.provider === 'offline'
       ? 'Generator dialihkan ke Mode Offline Bawaan.'
-      : `Konfigurasi AI (${nextConfig.model || nextConfig.provider}) tersimpan lokal.`
+      : `Konfigurasi AI (${nextConfig.model}) tersimpan lokal.`
   setTimeout(() => {
     if (!aiStatusError.value) aiStatusMsg.value = ''
   }, 3500)
 }
-
-async function handleTestAiConnection() {
-  if (isTestingAi.value) return
-  isTestingAi.value = true
-  aiStatusMsg.value = 'Menguji koneksi ke API model...'
-  aiStatusError.value = false
-  try {
-    const res = await testAiModelConnection(buildCurrentAiConfig())
-    aiStatusError.value = !res.ok
-    aiStatusMsg.value = res.message
-  } finally {
-    isTestingAi.value = false
-  }
-}
 const isNative = isNativePlatform()
+const installedAppVersion = shallowRef(CURRENT_APP_VERSION)
 const devicePerms = shallowRef<DeviceAlarmPermissions>({
   canScheduleExactAlarms: true,
   ignoringBatteryOptimizations: true
@@ -170,6 +204,11 @@ async function refreshDevicePerms() {
 }
 
 onMounted(() => {
+  getInstalledAppVersion()
+    .then((ver) => {
+      installedAppVersion.value = ver
+    })
+    .catch(() => {})
   refreshDevicePerms().catch(() => {})
   cleanupResume = registerAppResumeListener(() => {
     refreshDevicePerms().catch(() => {})
@@ -626,12 +665,30 @@ function saveTelegramConfig() {
         </div>
 
         <template v-if="aiProvider !== 'offline'">
+          <!-- Step 1: Base URL (for Custom) & API Key -->
+          <div v-if="aiProvider === 'custom'">
+            <label
+              for="ai-base-url"
+              class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
+            >
+              1. Base URL Endpoint
+            </label>
+            <input
+              id="ai-base-url"
+              v-model="aiBaseUrl"
+              type="url"
+              placeholder="https://api.domain.com/v1"
+              class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
+              @input="resetAiVerification"
+            />
+          </div>
+
           <div>
             <label
               for="ai-api-key"
               class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
             >
-              API Key {{ aiProvider === 'custom' ? '(Opsional untuk local Ollama/LM Studio)' : '' }}
+              {{ aiProvider === 'custom' ? '2. API Key (Opsional untuk local Ollama/LM Studio)' : '1. Masukkan API Key' }}
             </label>
             <div class="relative flex items-center">
               <input
@@ -640,6 +697,7 @@ function saveTelegramConfig() {
                 :type="showAiKey ? 'text' : 'password'"
                 placeholder="Masukkan API Key pribadi Anda..."
                 class="w-full bg-surface-container-low rounded-lg pl-3 pr-10 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
+                @input="resetAiVerification"
               />
               <button
                 type="button"
@@ -654,23 +712,49 @@ function saveTelegramConfig() {
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div :class="aiProvider !== 'custom' ? 'sm:col-span-2' : ''">
+          <!-- Step 2: Check Connection & Fetch Models -->
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="w-full py-2.5 px-3.5 rounded-xl bg-secondary text-on-secondary font-label-md text-label-md flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform disabled:opacity-60"
+              :disabled="isTestingAi"
+              @click="handleVerifyAndLoadModels"
+            >
+              <span
+                class="material-symbols-outlined text-[17px]"
+                :class="{ 'animate-spin': isTestingAi }"
+              >
+                {{ isTestingAi ? 'progress_activity' : isAiVerified ? 'refresh' : 'bolt' }}
+              </span>
+              <span>
+                {{
+                  isTestingAi
+                    ? 'Memeriksa API Key & Memuat Model...'
+                    : isAiVerified
+                      ? 'Cek Ulang Koneksi & Muat Ulang Model'
+                      : 'Cek Koneksi & Muat Model'
+                }}
+              </span>
+            </button>
+          </div>
+
+          <!-- Step 3: Model Dropdown (only unlocked after connection verified) -->
+          <div v-if="isAiVerified && fetchedAiModels.length > 0" class="space-y-2.5 pt-1">
+            <div>
               <label
                 for="ai-model-select"
                 class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
               >
-                Pilih Model
+                Pilih Model Tersedia ({{ fetchedAiModels.length }} model dari API Key Anda)
               </label>
               <select
-                v-if="selectedAiPreset.models.length > 0"
                 id="ai-model-select"
                 :value="aiModelSelectValue"
                 class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary/40"
                 @change="handleAiModelSelectChange(($event.target as HTMLSelectElement).value)"
               >
                 <option
-                  v-for="m in selectedAiPreset.models"
+                  v-for="m in fetchedAiModels"
                   :key="m.id"
                   :value="m.id"
                 >
@@ -680,47 +764,40 @@ function saveTelegramConfig() {
               </select>
 
               <input
-                v-if="selectedAiPreset.models.length === 0 || isCustomModelManual"
+                v-if="isCustomModelManual"
                 id="ai-model-name"
                 v-model="aiModel"
                 type="text"
                 :placeholder="selectedAiPreset.modelPlaceholder"
-                :class="selectedAiPreset.models.length > 0 ? 'mt-2' : ''"
-                class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
+                class="mt-2 w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
               />
             </div>
 
-            <div v-if="aiProvider === 'custom'">
+            <div>
               <label
-                for="ai-base-url"
+                for="ai-custom-prompt"
                 class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
               >
-                Base URL Endpoint
+                Gaya Bahasa / Instruksi Tambahan (Opsional)
               </label>
               <input
-                id="ai-base-url"
-                v-model="aiBaseUrl"
-                type="url"
-                placeholder="https://api.domain.com/v1"
+                id="ai-custom-prompt"
+                v-model="aiCustomPrompt"
+                type="text"
+                placeholder="Contoh: Gunakan bahasa formal teknis dan ringkas"
                 class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
               />
             </div>
           </div>
 
-          <div>
-            <label
-              for="ai-custom-prompt"
-              class="block font-label-sm text-label-sm text-on-surface-variant mb-1"
-            >
-              Gaya Bahasa / Instruksi Tambahan (Opsional)
-            </label>
-            <input
-              id="ai-custom-prompt"
-              v-model="aiCustomPrompt"
-              type="text"
-              placeholder="Contoh: Gunakan bahasa formal teknis dan ringkas"
-              class="w-full bg-surface-container-low rounded-lg px-3 py-2.5 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-secondary/40"
-            />
+          <div
+            v-else
+            class="rounded-lg bg-surface-container-low/70 border border-dashed border-outline-variant/60 px-3 py-2.5 font-body-xs text-body-xs text-on-surface-variant flex items-center gap-2"
+          >
+            <span class="material-symbols-outlined text-[16px] shrink-0">lock</span>
+            <span>
+              Daftar model akan muncul otomatis setelah API Key diverifikasi lewat tombol <strong>Cek Koneksi &amp; Muat Model</strong> di atas.
+            </span>
           </div>
         </template>
       </div>
@@ -735,23 +812,9 @@ function saveTelegramConfig() {
 
       <div class="flex items-center justify-end gap-2 pt-1">
         <button
-          v-if="aiProvider !== 'offline'"
           type="button"
-          class="px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/50 text-on-surface font-label-md text-label-md flex items-center gap-1.5 disabled:opacity-60"
-          :disabled="isTestingAi"
-          @click="handleTestAiConnection"
-        >
-          <span
-            class="material-symbols-outlined text-[16px]"
-            :class="{ 'animate-spin': isTestingAi }"
-          >
-            {{ isTestingAi ? 'progress_activity' : 'bolt' }}
-          </span>
-          <span>{{ isTestingAi ? 'Menguji...' : 'Uji Koneksi' }}</span>
-        </button>
-        <button
-          type="button"
-          class="px-4 py-2 rounded-xl bg-primary text-on-primary font-label-md text-label-md"
+          class="px-4 py-2 rounded-xl bg-primary text-on-primary font-label-md text-label-md disabled:opacity-50"
+          :disabled="aiProvider !== 'offline' && (!isAiVerified || !aiModel.trim())"
           @click="saveAiConfig"
         >
           Simpan AI
@@ -818,7 +881,7 @@ function saveTelegramConfig() {
             <span
               class="text-xs font-semibold px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container"
             >
-              v{{ CURRENT_APP_VERSION }}
+              v{{ installedAppVersion }}
             </span>
           </h3>
           <p class="font-body-sm text-body-sm text-on-surface-variant">
