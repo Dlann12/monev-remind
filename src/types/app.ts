@@ -55,6 +55,7 @@ export interface InternProfile {
 export interface ScheduleConfig {
   id: 'default'
   workDays: readonly number[] // 1 = Senin ... 7 = Minggu
+  workDaysCustomized?: boolean
   monevCheckTime: string // Default '17:00'
   snoozeEnabled: boolean
   timezone: TimezoneLabel

@@ -1265,12 +1265,15 @@ public class MonevSyncPlugin extends Plugin {
         SharedPreferences prefs = getContext().getSharedPreferences(
             MonevApiHelper.PREFS_NAME, Context.MODE_PRIVATE
         );
+        String resolvedTz = AlarmReceiver.resolveTimeZoneId(timezone);
+        String todayDateKey = AlarmReceiver.getTodayDateString(resolvedTz);
         prefs.edit()
             .putString("alarms_config", alarms != null ? alarms.toString() : "[]")
-            .putString("alarm_timezone", timezone != null ? timezone : "Asia/Jakarta")
+            .putString("alarm_timezone", resolvedTz)
             .putString("work_days_csv", workDaysCsv != null ? workDaysCsv : "1,2,3,4,5")
             .putString("holiday_override_date", holidayOverrideDate != null ? holidayOverrideDate : "")
             .putBoolean("today_filled", todayFilled)
+            .putString("today_filled_date", todayFilled ? todayDateKey : "")
             .putBoolean("snooze_enabled", snoozeEnabled)
             .apply();
 
@@ -1746,13 +1749,14 @@ public class AlarmReceiver extends BroadcastReceiver {
                 MonevApiHelper.PREFS_NAME, Context.MODE_PRIVATE
             );
 
-            String todayStr = getTodayDateString(prefs.getString("alarm_timezone", "Asia/Jakarta"));
+            String resolvedTz = resolveTimeZoneId(prefs.getString("alarm_timezone", "Asia/Jakarta"));
+            String todayStr = getTodayDateString(resolvedTz);
             if (todayStr.equals(prefs.getString("last_submitted_date", ""))) {
                 releaseWakeLock();
                 scheduleNextAlarmClock(context);
                 return;
             }
-            if (prefs.getBoolean("today_filled", false)) {
+            if (todayStr.equals(prefs.getString("today_filled_date", ""))) {
                 releaseWakeLock();
                 scheduleNextAlarmClock(context);
                 return;
@@ -1765,7 +1769,7 @@ public class AlarmReceiver extends BroadcastReceiver {
             }
 
             String workDaysCsv = prefs.getString("work_days_csv", "1,2,3,4,5");
-            Calendar tzCal = Calendar.getInstance(TimeZone.getTimeZone(prefs.getString("alarm_timezone", "Asia/Jakarta")));
+            Calendar tzCal = Calendar.getInstance(TimeZone.getTimeZone(resolvedTz));
             int calDay = tzCal.get(Calendar.DAY_OF_WEEK);
             int isoDay = (calDay == Calendar.SUNDAY) ? 7 : (calDay - 1);
             if (!isIsoDayEnabled(workDaysCsv, isoDay)) {
@@ -1990,11 +1994,12 @@ public class AlarmReceiver extends BroadcastReceiver {
             return;
         }
 
-        String tzStr = prefs.getString("alarm_timezone", "Asia/Jakarta");
+        String tzStr = resolveTimeZoneId(prefs.getString("alarm_timezone", "Asia/Jakarta"));
         TimeZone tz = TimeZone.getTimeZone(tzStr);
+        String todayKey = getTodayDateString(tzStr);
         String workDaysCsv = prefs.getString("work_days_csv", "1,2,3,4,5");
         String holidayOverrideDate = prefs.getString("holiday_override_date", "");
-        boolean todayFilled = prefs.getBoolean("today_filled", false);
+        boolean todayFilled = todayKey.equals(prefs.getString("today_filled_date", ""));
         boolean snoozeEnabled = prefs.getBoolean("snooze_enabled", true);
 
         long nowMillis = System.currentTimeMillis();
@@ -2123,9 +2128,18 @@ public class AlarmReceiver extends BroadcastReceiver {
         } catch (Exception ignored) {}
     }
 
-    private static String getTodayDateString(String tzStr) {
+    public static String resolveTimeZoneId(String tzStr) {
+        if (tzStr == null || tzStr.trim().isEmpty()) return "Asia/Jakarta";
+        String clean = tzStr.trim().toUpperCase(Locale.US);
+        if ("WIB".equals(clean)) return "Asia/Jakarta";
+        if ("WITA".equals(clean)) return "Asia/Makassar";
+        if ("WIT".equals(clean)) return "Asia/Jayapura";
+        return tzStr.trim();
+    }
+
+    public static String getTodayDateString(String tzStr) {
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-        sdf.setTimeZone(TimeZone.getTimeZone(tzStr));
+        sdf.setTimeZone(TimeZone.getTimeZone(resolveTimeZoneId(tzStr)));
         return sdf.format(new Date());
     }
 

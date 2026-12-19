@@ -44,6 +44,7 @@ import {
 } from '@/services/aiGeneratorService'
 import { escapeTelegramHtml } from '@/services/telegramService'
 import { aggregateReleaseDownloads } from '@/services/communityStatsService'
+import { toIanaTimezone } from '@/services/capacitorBridge'
 
 describe('Workday, holiday, 17:00 catch-up, and 23:00 auto-fill logic', () => {
   it('marks Monday-Friday as active workdays when not a holiday', () => {
@@ -904,6 +905,31 @@ describe('Offline Monev Auto-Generator', () => {
       expect(updatedWithCustom.soundType).toBe('bell')
       expect(updatedWithCustom.vibrate).toBe(false)
       expect(updatedWithCustom.subtitle).toContain('Pukul 16:30 WIB')
+    })
+
+    it('maps Indonesian timezone labels to valid IANA IDs for Android AlarmManager', () => {
+      expect(toIanaTimezone('WIB')).toBe('Asia/Jakarta')
+      expect(toIanaTimezone('WITA')).toBe('Asia/Makassar')
+      expect(toIanaTimezone('WIT')).toBe('Asia/Jayapura')
+    })
+
+    it('respects custom workDays including weekends and syncNationalHolidays toggle', () => {
+      const saturday = new Date('2026-12-19T10:00:00+07:00')
+      const customSched = {
+        ...DEFAULT_SCHEDULE,
+        workDays: [1, 2, 3, 4, 5, 6],
+        workDaysCustomized: true
+      }
+      expect(isWorkdayActive(saturday, customSched, null)).toBe(true)
+
+      const independenceDay = new Date('2026-08-17T10:00:00+07:00')
+      expect(
+        isWorkdayActive(
+          independenceDay,
+          { ...DEFAULT_SCHEDULE, syncNationalHolidays: false },
+          null
+        )
+      ).toBe(true)
     })
   })
 })

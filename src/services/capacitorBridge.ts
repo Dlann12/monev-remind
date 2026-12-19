@@ -3,8 +3,14 @@ import { LocalNotifications } from '@capacitor/local-notifications'
 import { App } from '@capacitor/app'
 import type { AlarmRule, AlarmSoundType, MonevRecord, ScheduleConfig } from '@/types/app'
 import { playReminderChime } from '@/utils/audio'
-import { getZonedTargetInstant, isWorkdayActive } from '@/utils/dateTime'
+import { getZonedTargetInstant, isWorkdayActive, toZonedDateKey } from '@/utils/dateTime'
 import { MonevSync } from '@/services/monevPortalService'
+
+export function toIanaTimezone(tz: ScheduleConfig['timezone']): string {
+  if (tz === 'WITA') return 'Asia/Makassar'
+  if (tz === 'WIT') return 'Asia/Jayapura'
+  return 'Asia/Jakarta'
+}
 
 export const MONEV_NOTIFICATION_CHANNEL_ID = 'monev_voice_alarm_v1'
 export const MONEV_CUSTOM_SOUND_FILE = 'reminder_sound.mp3'
@@ -140,10 +146,12 @@ export async function syncNativeAlarms(
         soundType: a.soundType || 'voice',
         vibrate: a.vibrate !== false
       })),
-      timezone: schedule.timezone,
+      timezone: toIanaTimezone(schedule.timezone),
       workDaysCsv: schedule.workDays.join(','),
       holidayOverrideDate:
-        todayRecord && todayRecord.isHolidayOverride ? todayRecord.date : '',
+        todayRecord && todayRecord.isHolidayOverride
+          ? todayRecord.date
+          : '',
       todayFilled,
       snoozeEnabled: schedule.snoozeEnabled
     })
@@ -189,7 +197,8 @@ export async function syncNativeAlarms(
         const alarm = enabledAlarms[index]
         if (!alarm) continue
         if (alarm.kind === 'snooze' && !schedule.snoozeEnabled) continue
-        if (dayOffset === 0 && todayFilled) continue
+        const todayKey = toZonedDateKey(now, schedule.timezone)
+        if (dayOffset === 0 && todayFilled && todayRecord?.date === todayKey) continue
 
         const { fireAt, dateKey } = getZonedTargetInstant(
           now,

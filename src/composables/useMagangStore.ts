@@ -69,6 +69,13 @@ function createDefaultTodayRecord(dateKey: string): MonevRecord {
   }
 }
 
+/**
+ * Strips Vue reactive Proxies so IndexedDB/Dexie structured clone never throws DataCloneError.
+ */
+function toPlain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
 export function useMagangStore() {
   const todayKey = computed(() =>
     toZonedDateKey(new Date(), schedule.value.timezone)
@@ -146,10 +153,7 @@ export function useMagangStore() {
     try {
       await seedInitialData()
       await reloadAll()
-      await syncNativeAutoFillSchedule(
-        schedule.value.autoFillAt2300,
-        schedule.value.autoFillTime
-      )
+      await syncAlarmsToDevice()
       isInitialized.value = true
     } catch {
       alarms.value = [...DEFAULT_ALARMS]
@@ -202,7 +206,7 @@ export function useMagangStore() {
   async function toggleAlarm(alarmId: string): Promise<void> {
     const target = alarms.value.find((a) => a.id === alarmId)
     if (!target) return
-    const updated: AlarmRule = { ...target, enabled: !target.enabled }
+    const updated: AlarmRule = toPlain({ ...target, enabled: !target.enabled })
     await db.alarms.put(updated).catch(() => {})
     alarms.value = alarms.value.map((a) => (a.id === alarmId ? updated : a))
     await syncAlarmsToDevice()
@@ -212,10 +216,10 @@ export function useMagangStore() {
     if (!time) return
     const target = alarms.value.find((a) => a.id === alarmId)
     if (!target) return
-    const updated: AlarmRule = {
+    const updated: AlarmRule = toPlain({
       ...syncAlarmRuleDisplay(target, time, schedule.value.timezone),
       lastTriggeredDate: target.time !== time ? undefined : target.lastTriggeredDate
-    }
+    })
     await db.alarms.put(updated).catch(() => {})
     alarms.value = alarms.value.map((a) => (a.id === alarmId ? updated : a))
     if (target.kind === 'primary') {
@@ -231,12 +235,10 @@ export function useMagangStore() {
   ): Promise<void> {
     const target = alarms.value.find((a) => a.id === alarmId)
     if (!target) return
-    let updated: AlarmRule = { ...target, ...patch }
+    let updated: AlarmRule = toPlain({ ...target, ...patch })
     if (patch.time) {
-      updated = syncAlarmRuleDisplay(
-        updated,
-        patch.time,
-        schedule.value.timezone
+      updated = toPlain(
+        syncAlarmRuleDisplay(updated, patch.time, schedule.value.timezone)
       )
     }
     await db.alarms.put(updated).catch(() => {})
@@ -253,11 +255,11 @@ export function useMagangStore() {
     if (!defaultItem) return
     const target = alarms.value.find((a) => a.id === alarmId)
     if (!target) return
-    const updated: AlarmRule = {
+    const updated: AlarmRule = toPlain({
       ...defaultItem,
       time: target.time,
       enabled: target.enabled
-    }
+    })
     await db.alarms.put(updated).catch(() => {})
     alarms.value = alarms.value.map((a) => (a.id === alarmId ? updated : a))
     await syncAlarmsToDevice()
@@ -266,19 +268,19 @@ export function useMagangStore() {
   async function markAlarmTriggeredToday(alarmId: string): Promise<void> {
     const target = alarms.value.find((a) => a.id === alarmId)
     if (!target) return
-    const updated: AlarmRule = { ...target, lastTriggeredDate: todayKey.value }
+    const updated: AlarmRule = toPlain({ ...target, lastTriggeredDate: todayKey.value })
     await db.alarms.put(updated).catch(() => {})
     alarms.value = alarms.value.map((a) => (a.id === alarmId ? updated : a))
   }
 
   async function updateProfile(patch: Partial<InternProfile>): Promise<void> {
     const nextName = patch.name ?? profile.value.name
-    const next: InternProfile = {
+    const next: InternProfile = toPlain({
       ...profile.value,
       ...patch,
       id: 'default',
       initials: computeInitials(nextName)
-    }
+    })
     await db.profile.put(next).catch(() => {})
     profile.value = next
   }
@@ -316,7 +318,11 @@ export function useMagangStore() {
           }
         : {}
 
-      if (result.userProfile?.offDays && result.userProfile.offDays.length > 0) {
+      if (
+        !schedule.value.workDaysCustomized &&
+        result.userProfile?.offDays &&
+        result.userProfile.offDays.length > 0
+      ) {
         const syncedWorkDays = mapOffDaysToWorkDays(result.userProfile.offDays)
         const currentSorted = [...schedule.value.workDays].sort().join(',')
         if (syncedWorkDays.join(',') !== currentSorted) {
@@ -382,7 +388,7 @@ export function useMagangStore() {
           status: 'libur',
           filledAt: null,
           holidayName: todayRecord.value.holidayName || 'Hari Libur',
-          isHolidayOverride: true
+          isHolidayOverride: todayRecord.value.holidayName === 'Libur Manual'
         })
         await syncAlarmsToDevice()
       } else if (result.outcome === 'unfilled') {
@@ -394,7 +400,11 @@ export function useMagangStore() {
           lastPortalSyncNote: result.note,
           portalAccessToken: result.accessToken ?? profile.value.portalAccessToken
         })
-        if (todayRecord.value.status === 'terisi') {
+        if (
+          todayRecord.value.status === 'terisi' ||
+          (todayRecord.value.status === 'libur' &&
+            todayRecord.value.holidayName !== 'Libur Manual')
+        ) {
           await upsertRecord({
             date: todayKey.value,
             status: 'belum',
@@ -649,29 +659,30 @@ export function useMagangStore() {
   }
 
   async function updateSchedule(patch: Partial<ScheduleConfig>): Promise<void> {
-    const next: ScheduleConfig = {
+    const next: ScheduleConfig = toPlain({
       ...schedule.value,
       ...patch,
-      id: 'default'
-    }
+      id: 'default',
+      workDays: [...(patch.workDays ?? schedule.value.workDays)]
+    })
     await db.schedule.put(next).catch(() => {})
     schedule.value = next
 
     if (patch.monevCheckTime || patch.timezone) {
       const updatedAlarms = alarms.value.map((alarm) => {
         if (alarm.kind === 'primary' && patch.monevCheckTime) {
-          return {
+          return toPlain({
             ...syncAlarmRuleDisplay(alarm, patch.monevCheckTime, next.timezone),
             lastTriggeredDate:
               alarm.time !== patch.monevCheckTime
                 ? undefined
                 : alarm.lastTriggeredDate
-          }
+          })
         }
         if (patch.timezone) {
-          return syncAlarmRuleDisplay(alarm, alarm.time, next.timezone)
+          return toPlain(syncAlarmRuleDisplay(alarm, alarm.time, next.timezone))
         }
-        return alarm
+        return toPlain(alarm)
       })
       await db.alarms.bulkPut(updatedAlarms).catch(() => {})
       alarms.value = updatedAlarms
@@ -684,13 +695,13 @@ export function useMagangStore() {
     const todayRec = records.value.find((r) => r.date === todayKey.value)
     const map = new Map<string, MonevRecord>()
     for (const item of synced) {
-      map.set(item.date, item)
+      map.set(item.date, toPlain(item))
     }
     if (todayRec?.isHolidayOverride && !map.has(todayKey.value)) {
-      map.set(todayKey.value, todayRec)
+      map.set(todayKey.value, toPlain(todayRec))
     } else if (todayRec?.isAutoFilled && map.has(todayKey.value)) {
       const existing = map.get(todayKey.value)!
-      map.set(todayKey.value, { ...existing, isAutoFilled: true })
+      map.set(todayKey.value, toPlain({ ...existing, isAutoFilled: true }))
     }
     const merged = Array.from(map.values()).sort((a, b) =>
       b.date.localeCompare(a.date)
@@ -703,14 +714,15 @@ export function useMagangStore() {
   }
 
   async function upsertRecord(record: MonevRecord): Promise<void> {
-    await db.records.put(record).catch(() => {})
-    const exists = records.value.some((r) => r.date === record.date)
+    const plainRecord = toPlain(record)
+    await db.records.put(plainRecord).catch(() => {})
+    const exists = records.value.some((r) => r.date === plainRecord.date)
     if (exists) {
       records.value = records.value.map((r) =>
-        r.date === record.date ? record : r
+        r.date === plainRecord.date ? plainRecord : r
       )
     } else {
-      records.value = [record, ...records.value].sort((a, b) =>
+      records.value = [plainRecord, ...records.value].sort((a, b) =>
         b.date.localeCompare(a.date)
       )
     }

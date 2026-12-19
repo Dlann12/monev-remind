@@ -60,7 +60,7 @@ export function useReminderEngine() {
     if (
       rec.isHolidayOverride ||
       rec.status === 'libur' ||
-      store.nationalHolidayToday.value
+      (sched.syncNationalHolidays && store.nationalHolidayToday.value)
     ) {
       return {
         state: 'holiday' as const,

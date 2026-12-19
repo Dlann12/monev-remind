@@ -239,7 +239,7 @@ function toggleWorkDay(dayId: number) {
     ? props.schedule.workDays.filter((d) => d !== dayId)
     : [...props.schedule.workDays, dayId].sort((a, b) => a - b)
   if (next.length === 0) return
-  emit('updateSchedule', { workDays: next })
+  emit('updateSchedule', { workDays: next, workDaysCustomized: true })
 }
 
 function saveMonevCheckTime() {
