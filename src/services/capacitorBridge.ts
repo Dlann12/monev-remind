@@ -3,13 +3,52 @@ import { LocalNotifications } from '@capacitor/local-notifications'
 import { App } from '@capacitor/app'
 import type { AlarmRule, AlarmSoundType, MonevRecord, ScheduleConfig } from '@/types/app'
 import { playReminderChime } from '@/utils/audio'
-import { getZonedTargetInstant, isWorkdayActive, toZonedDateKey } from '@/utils/dateTime'
+import {
+  INDONESIAN_HOLIDAYS,
+  getZonedTargetInstant,
+  toZonedDateKey
+} from '@/utils/dateTime'
 import { MonevSync } from '@/services/monevPortalService'
 
 export function toIanaTimezone(tz: ScheduleConfig['timezone']): string {
   if (tz === 'WITA') return 'Asia/Makassar'
   if (tz === 'WIT') return 'Asia/Jayapura'
   return 'Asia/Jakarta'
+}
+
+/**
+ * Builds a comma-separated list of all holiday date keys (YYYY-MM-DD) for native Android
+ * receivers: manual overrides, synced portal/regional holidays, and national holidays
+ * (when syncNationalHolidays is enabled).
+ */
+export function buildHolidayDatesCsv(
+  schedule: ScheduleConfig,
+  records: ReadonlyArray<MonevRecord> = [],
+  todayRecord?: MonevRecord | null,
+  now: Date = new Date()
+): string {
+  const holidaySet = new Set<string>()
+
+  if (todayRecord && (todayRecord.isHolidayOverride || todayRecord.status === 'libur')) {
+    holidaySet.add(todayRecord.date)
+  }
+
+  for (const rec of records) {
+    if (rec && (rec.isHolidayOverride || rec.status === 'libur')) {
+      holidaySet.add(rec.date)
+    }
+  }
+
+  if (schedule.syncNationalHolidays) {
+    for (let dayOffset = 0; dayOffset < 35; dayOffset += 1) {
+      const { dateKey } = getZonedTargetInstant(now, dayOffset, '12:00', schedule.timezone)
+      if (INDONESIAN_HOLIDAYS[dateKey]) {
+        holidaySet.add(dateKey)
+      }
+    }
+  }
+
+  return Array.from(holidaySet).sort().join(',')
 }
 
 export const MONEV_NOTIFICATION_CHANNEL_ID = 'monev_voice_alarm_v1'
@@ -119,18 +158,38 @@ export async function stopNativeAlarmAudio(): Promise<void> {
 }
 
 /**
- * Syncs recurring native Android local notifications and AlarmManager.setAlarmClock.
- * Automatically cancels snooze alarms once today's Monev is marked filled.
+ * Syncs recurring native Android AlarmManager.setAlarmClock as the SINGLE source of truth.
+ * Cancels any leftover static LocalNotifications so blind OS notifications never fire on
+ * holidays, non-workdays, or after Monev has already been filled via laptop/browser.
  */
 export async function syncNativeAlarms(
   alarms: ReadonlyArray<AlarmRule>,
   schedule: ScheduleConfig,
   todayFilled: boolean,
-  todayRecord?: MonevRecord | null
+  todayRecord?: MonevRecord | null,
+  allRecords: ReadonlyArray<MonevRecord> = []
 ): Promise<void> {
   if (!isNativePlatform()) return
 
-  // 1. Sync Native AlarmClock via AlarmManager (wakes deep Doze at exact wall-clock millisecond)
+  const holidayDatesCsv = buildHolidayDatesCsv(schedule, allRecords, todayRecord)
+  const todayKey = toZonedDateKey(new Date(), schedule.timezone)
+  const effectiveTodayFilled =
+    todayFilled || (todayRecord?.date === todayKey && todayRecord.status === 'terisi')
+
+  // 1. Always cancel any leftover static LocalNotifications from older app versions
+  //    (they fire blindly without checking live portal status, holidays, or updated workDays)
+  try {
+    const pending = await LocalNotifications.getPending()
+    if (pending.notifications.length > 0) {
+      await LocalNotifications.cancel({
+        notifications: pending.notifications.map((n) => ({ id: n.id }))
+      })
+    }
+  } catch {
+    // Ignore if plugin unavailable
+  }
+
+  // 2. Sync Native AlarmClock via AlarmManager (single source of truth)
   try {
     const enabledList = alarms.filter((a) => a.enabled)
     await MonevSync.syncNativeAlarmClocks({
@@ -149,91 +208,17 @@ export async function syncNativeAlarms(
       timezone: toIanaTimezone(schedule.timezone),
       workDaysCsv: schedule.workDays.join(','),
       holidayOverrideDate:
-        todayRecord && todayRecord.isHolidayOverride
+        todayRecord && (todayRecord.isHolidayOverride || todayRecord.status === 'libur')
           ? todayRecord.date
           : '',
-      todayFilled,
+      holidayDatesCsv,
+      syncNationalHolidays: schedule.syncNationalHolidays,
+      todayFilled: effectiveTodayFilled,
       snoozeEnabled: schedule.snoozeEnabled
     })
 
-    if (todayFilled) {
+    if (effectiveTodayFilled) {
       await stopNativeAlarmAudio()
-    }
-  } catch {
-    // Ignore fallback below
-  }
-
-  // 2. Sync LocalNotifications as secondary redundancy
-  try {
-    const pending = await LocalNotifications.getPending()
-    if (pending.notifications.length > 0) {
-      await LocalNotifications.cancel({
-        notifications: pending.notifications.map((n) => ({ id: n.id }))
-      })
-    }
-
-    const perm = await LocalNotifications.checkPermissions()
-    if (perm.display !== 'granted') return
-
-    await ensureNotificationChannel()
-
-    const now = new Date()
-    const enabledAlarms = alarms.filter((a) => a.enabled)
-    const notifications: Array<{
-      id: number
-      title: string
-      body: string
-      channelId: string
-      sound?: string
-      smallIcon: string
-      schedule: {
-        at: Date
-        allowWhileIdle: boolean
-      }
-    }> = []
-
-    for (let dayOffset = 0; dayOffset < 7; dayOffset += 1) {
-      for (let index = 0; index < enabledAlarms.length; index += 1) {
-        const alarm = enabledAlarms[index]
-        if (!alarm) continue
-        if (alarm.kind === 'snooze' && !schedule.snoozeEnabled) continue
-        const todayKey = toZonedDateKey(now, schedule.timezone)
-        if (dayOffset === 0 && todayFilled && todayRecord?.date === todayKey) continue
-
-        const { fireAt, dateKey } = getZonedTargetInstant(
-          now,
-          dayOffset,
-          alarm.time,
-          schedule.timezone
-        )
-        if (fireAt.getTime() <= now.getTime()) continue
-
-        const recordForDay =
-          todayRecord && todayRecord.date === dateKey ? todayRecord : null
-        if (!isWorkdayActive(fireAt, schedule, recordForDay)) continue
-
-        const notifTitle = alarm.customTitle || alarm.title
-        const notifBody =
-          alarm.customMessage ||
-          'Monev MagangHub hari ini belum diisi. Jangan lupa isi monev sekarang!'
-
-        notifications.push({
-          id: 1000 + index * 10 + dayOffset,
-          title: notifTitle,
-          body: notifBody,
-          channelId: MONEV_NOTIFICATION_CHANNEL_ID,
-          sound: alarm.soundType === 'silent' ? undefined : MONEV_CUSTOM_SOUND_FILE,
-          smallIcon: 'ic_stat_alarm',
-          schedule: {
-            at: fireAt,
-            allowWhileIdle: true
-          }
-        })
-      }
-    }
-
-    if (notifications.length > 0) {
-      await LocalNotifications.schedule({ notifications })
     }
   } catch {
     // Ignore native sync error in unsupported environments

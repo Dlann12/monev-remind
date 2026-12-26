@@ -1175,6 +1175,7 @@ public class MonevSyncPlugin extends Plugin {
         int hour = call.getInt("hour", 23);
         int minute = call.getInt("minute", 0);
         String holidayOverrideDate = call.getString("holidayOverrideDate", "");
+        String holidayDatesCsv = call.getString("holidayDatesCsv", "");
         String workDaysCsv = call.getString("workDaysCsv", "1,2,3,4,5");
 
         SharedPreferences prefs = getContext().getSharedPreferences(
@@ -1185,6 +1186,7 @@ public class MonevSyncPlugin extends Plugin {
             .putInt("auto_fill_hour", hour)
             .putInt("auto_fill_minute", minute)
             .putString("holiday_override_date", holidayOverrideDate != null ? holidayOverrideDate : "")
+            .putString("holiday_dates_csv", holidayDatesCsv != null ? holidayDatesCsv : "")
             .putString("work_days_csv", workDaysCsv != null && !workDaysCsv.isEmpty() ? workDaysCsv : "1,2,3,4,5")
             .apply();
 
@@ -1250,6 +1252,8 @@ public class MonevSyncPlugin extends Plugin {
         );
         prefs.edit().clear().apply();
         AutoMonevReceiver.cancelAlarm(getContext());
+        AlarmReceiver.cancelAlarmClock(getContext());
+        AlarmReceiver.stopRinging(getContext());
         call.resolve();
     }
 
@@ -1259,6 +1263,8 @@ public class MonevSyncPlugin extends Plugin {
         String timezone = call.getString("timezone", "Asia/Jakarta");
         String workDaysCsv = call.getString("workDaysCsv", "1,2,3,4,5");
         String holidayOverrideDate = call.getString("holidayOverrideDate", "");
+        String holidayDatesCsv = call.getString("holidayDatesCsv", "");
+        boolean syncNationalHolidays = Boolean.TRUE.equals(call.getBoolean("syncNationalHolidays", true));
         boolean todayFilled = Boolean.TRUE.equals(call.getBoolean("todayFilled", false));
         boolean snoozeEnabled = Boolean.TRUE.equals(call.getBoolean("snoozeEnabled", true));
 
@@ -1270,13 +1276,19 @@ public class MonevSyncPlugin extends Plugin {
         prefs.edit()
             .putString("alarms_config", alarms != null ? alarms.toString() : "[]")
             .putString("alarm_timezone", resolvedTz)
-            .putString("work_days_csv", workDaysCsv != null ? workDaysCsv : "1,2,3,4,5")
+            .putString("work_days_csv", workDaysCsv != null && !workDaysCsv.isEmpty() ? workDaysCsv : "1,2,3,4,5")
             .putString("holiday_override_date", holidayOverrideDate != null ? holidayOverrideDate : "")
+            .putString("holiday_dates_csv", holidayDatesCsv != null ? holidayDatesCsv : "")
+            .putBoolean("sync_national_holidays", syncNationalHolidays)
             .putBoolean("today_filled", todayFilled)
             .putString("today_filled_date", todayFilled ? todayDateKey : "")
             .putBoolean("snooze_enabled", snoozeEnabled)
             .apply();
 
+        if (todayFilled) {
+            AlarmReceiver.stopRinging(getContext());
+        }
+        AlarmReceiver.cancelAlarmClock(getContext());
         AlarmReceiver.scheduleNextAlarmClock(getContext());
         JSObject res = new JSObject();
         res.put("scheduled", true);
@@ -1498,19 +1510,25 @@ public class AutoMonevReceiver extends BroadcastReceiver {
             return;
         }
 
-        final String todayStr = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+        String resolvedTz = AlarmReceiver.resolveTimeZoneId(prefs.getString("alarm_timezone", "Asia/Jakarta"));
+        final String todayStr = AlarmReceiver.getTodayDateString(resolvedTz);
         if (todayStr.equals(prefs.getString("last_submitted_date", ""))) {
             scheduleNext(context);
             return;
         }
-        if (todayStr.equals(prefs.getString("holiday_override_date", ""))) {
+        if (todayStr.equals(prefs.getString("today_filled_date", ""))) {
+            scheduleNext(context);
+            return;
+        }
+        if (AlarmReceiver.isHolidayDate(prefs, todayStr)) {
             scheduleNext(context);
             return;
         }
         String workDaysCsv = prefs.getString("work_days_csv", "1,2,3,4,5");
-        int calDay = Calendar.getInstance().get(Calendar.DAY_OF_WEEK);
+        java.util.TimeZone tz = java.util.TimeZone.getTimeZone(resolvedTz);
+        int calDay = Calendar.getInstance(tz).get(Calendar.DAY_OF_WEEK);
         int isoDay = (calDay == Calendar.SUNDAY) ? 7 : (calDay - 1);
-        if (!isIsoDayEnabled(workDaysCsv, isoDay)) {
+        if (!AlarmReceiver.isIsoDayEnabled(workDaysCsv, isoDay)) {
             scheduleNext(context);
             return;
         }
@@ -1563,7 +1581,8 @@ public class AutoMonevReceiver extends BroadcastReceiver {
         int hour = prefs.getInt("auto_fill_hour", 23);
         int minute = prefs.getInt("auto_fill_minute", 0);
 
-        Calendar target = Calendar.getInstance();
+        String resolvedTz = AlarmReceiver.resolveTimeZoneId(prefs.getString("alarm_timezone", "Asia/Jakarta"));
+        Calendar target = Calendar.getInstance(java.util.TimeZone.getTimeZone(resolvedTz));
         target.set(Calendar.HOUR_OF_DAY, hour);
         target.set(Calendar.MINUTE, minute);
         target.set(Calendar.SECOND, 0);
@@ -1712,6 +1731,8 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -1727,6 +1748,7 @@ public class AlarmReceiver extends BroadcastReceiver {
     private static PowerManager.WakeLock sWakeLock = null;
     private static final Handler sHandler = new Handler(Looper.getMainLooper());
     private static final Runnable sAutoStopRunnable = () -> stopRingingInternal();
+    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 
     @Override
     public void onReceive(final Context context, final Intent intent) {
@@ -1745,12 +1767,12 @@ public class AlarmReceiver extends BroadcastReceiver {
         if (ACTION_TRIGGER_MONEV_ALARM.equals(action)) {
             acquireWakeLock(context, 45000L);
 
-            SharedPreferences prefs = context.getSharedPreferences(
+            final SharedPreferences prefs = context.getSharedPreferences(
                 MonevApiHelper.PREFS_NAME, Context.MODE_PRIVATE
             );
 
-            String resolvedTz = resolveTimeZoneId(prefs.getString("alarm_timezone", "Asia/Jakarta"));
-            String todayStr = getTodayDateString(resolvedTz);
+            final String resolvedTz = resolveTimeZoneId(prefs.getString("alarm_timezone", "Asia/Jakarta"));
+            final String todayStr = getTodayDateString(resolvedTz);
             if (todayStr.equals(prefs.getString("last_submitted_date", ""))) {
                 releaseWakeLock();
                 scheduleNextAlarmClock(context);
@@ -1762,7 +1784,7 @@ public class AlarmReceiver extends BroadcastReceiver {
                 return;
             }
 
-            if (todayStr.equals(prefs.getString("holiday_override_date", ""))) {
+            if (isHolidayDate(prefs, todayStr)) {
                 releaseWakeLock();
                 scheduleNextAlarmClock(context);
                 return;
@@ -1778,25 +1800,81 @@ public class AlarmReceiver extends BroadcastReceiver {
                 return;
             }
 
-            String alarmTitle = intent.getStringExtra("alarm_title");
-            if (alarmTitle == null || alarmTitle.isEmpty()) {
-                alarmTitle = "Waktunya Isi Absen Monev!";
+            String alarmId = intent.getStringExtra("alarm_id");
+            String alarmTime = intent.getStringExtra("alarm_time");
+            boolean snoozeEnabled = prefs.getBoolean("snooze_enabled", true);
+            if (!isAlarmStillActive(prefs, alarmId, alarmTime, snoozeEnabled)) {
+                releaseWakeLock();
+                scheduleNextAlarmClock(context);
+                return;
             }
-            String alarmBody = intent.getStringExtra("alarm_body");
-            if (alarmBody == null || alarmBody.isEmpty()) {
-                alarmBody = "Jangan lupa isi monev! Absen Monev MagangHub hari ini belum diisi.";
-            }
-            String soundType = intent.getStringExtra("sound_type");
-            if (soundType == null || soundType.isEmpty()) {
-                soundType = "voice";
-            }
-            boolean vibrate = intent.getBooleanExtra("vibrate", true);
 
-            if (!"silent".equals(soundType)) {
-                startAlarmSound(context, soundType);
-            }
-            postAlarmNotification(context, alarmTitle, alarmBody, soundType, vibrate);
-            scheduleNextAlarmClock(context);
+            final String alarmTitle = (intent.getStringExtra("alarm_title") != null && !intent.getStringExtra("alarm_title").isEmpty())
+                ? intent.getStringExtra("alarm_title")
+                : "Waktunya Isi Absen Monev!";
+            final String alarmBody = (intent.getStringExtra("alarm_body") != null && !intent.getStringExtra("alarm_body").isEmpty())
+                ? intent.getStringExtra("alarm_body")
+                : "Jangan lupa isi monev! Absen Monev MagangHub hari ini belum diisi.";
+            final String soundType = (intent.getStringExtra("sound_type") != null && !intent.getStringExtra("sound_type").isEmpty())
+                ? intent.getStringExtra("sound_type")
+                : "voice";
+            final boolean vibrate = intent.getBooleanExtra("vibrate", true);
+
+            // Live-verify against Kemnaker Monev API before ringing so alarms stay silent
+            // if the user already filled Monev on laptop/browser or if today is a holiday/off day.
+            final PendingResult pendingResult = goAsync();
+            EXECUTOR.execute(() -> {
+                boolean shouldRing = true;
+                try {
+                    MonevApiHelper.AuthContext auth = MonevApiHelper.resolveAuthenticatedSession("");
+                    if ("ok".equals(auth.state)) {
+                        MonevApiHelper.HttpResult homeRes = MonevApiHelper.requestJson(
+                            MonevApiHelper.API_BASE + "/users/me/home",
+                            "GET",
+                            auth.cookies,
+                            auth.accessToken,
+                            null
+                        );
+                        if (homeRes.status >= 200 && homeRes.status < 300 && homeRes.body != null) {
+                            JSONObject homeRoot = new JSONObject(homeRes.body);
+                            JSONObject homeData = homeRoot.has("data") && !homeRoot.isNull("data")
+                                ? homeRoot.getJSONObject("data")
+                                : homeRoot;
+                            if (homeData.optBoolean("has_attendance", false)) {
+                                prefs.edit()
+                                    .putBoolean("today_filled", true)
+                                    .putString("today_filled_date", todayStr)
+                                    .apply();
+                                shouldRing = false;
+                            } else if (homeData.optBoolean("is_scheduled_off_day", false)
+                                || homeData.optBoolean("is_holiday", false)) {
+                                addHolidayDateToPrefs(prefs, todayStr);
+                                shouldRing = false;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Offline/network fallback: trust local checks above
+                }
+
+                try {
+                    if (shouldRing
+                        && !todayStr.equals(prefs.getString("today_filled_date", ""))
+                        && !todayStr.equals(prefs.getString("last_submitted_date", ""))
+                        && !isHolidayDate(prefs, todayStr)) {
+                        boolean playMedia = !"silent".equals(soundType);
+                        if (playMedia) {
+                            startAlarmSound(context, soundType);
+                        }
+                        postAlarmNotification(context, alarmTitle, alarmBody, soundType, vibrate, playMedia);
+                    } else {
+                        releaseWakeLock();
+                    }
+                } finally {
+                    scheduleNextAlarmClock(context);
+                    pendingResult.finish();
+                }
+            });
         }
     }
 
@@ -1892,7 +1970,7 @@ public class AlarmReceiver extends BroadcastReceiver {
         releaseWakeLock();
     }
 
-    private static void postAlarmNotification(Context context, String title, String body, String soundType, boolean vibrate) {
+    private static void postAlarmNotification(Context context, String title, String body, String soundType, boolean vibrate, boolean handledByMediaPlayer) {
         try {
             NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
@@ -1967,7 +2045,9 @@ public class AlarmReceiver extends BroadcastReceiver {
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Matikan Alarm", stopPendingIntent)
                 .addAction(android.R.drawable.ic_menu_edit, "Isi Monev", openPendingIntent);
 
-            if (soundUri != null && !"silent".equals(soundType)) {
+            if (handledByMediaPlayer || "silent".equals(soundType)) {
+                builder.setSilent(true);
+            } else if (soundUri != null) {
                 builder.setSound(soundUri);
             }
             if (!vibrate) {
@@ -2022,7 +2102,7 @@ public class AlarmReceiver extends BroadcastReceiver {
                 dayCal.add(Calendar.DAY_OF_MONTH, dayOffset);
                 String dateKey = dayFormat.format(dayCal.getTime());
 
-                if (dateKey.equals(holidayOverrideDate)) {
+                if (isHolidayDate(prefs, dateKey)) {
                     continue;
                 }
 
@@ -2143,7 +2223,58 @@ public class AlarmReceiver extends BroadcastReceiver {
         return sdf.format(new Date());
     }
 
-    private static boolean isIsoDayEnabled(String csv, int isoDay) {
+    public static boolean isHolidayDate(SharedPreferences prefs, String dateKey) {
+        if (dateKey == null || dateKey.isEmpty()) return false;
+        if (dateKey.equals(prefs.getString("holiday_override_date", ""))) {
+            return true;
+        }
+        String csv = prefs.getString("holiday_dates_csv", "");
+        if (csv != null && !csv.trim().isEmpty()) {
+            String[] parts = csv.split(",");
+            for (String part : parts) {
+                if (dateKey.equals(part.trim())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void addHolidayDateToPrefs(SharedPreferences prefs, String dateKey) {
+        if (dateKey == null || dateKey.isEmpty()) return;
+        String existing = prefs.getString("holiday_dates_csv", "");
+        if (existing != null && existing.contains(dateKey)) return;
+        String next = (existing == null || existing.trim().isEmpty())
+            ? dateKey
+            : (existing.trim() + "," + dateKey);
+        prefs.edit().putString("holiday_dates_csv", next).apply();
+    }
+
+    private static boolean isAlarmStillActive(SharedPreferences prefs, String alarmId, String alarmTime, boolean snoozeEnabled) {
+        String alarmsJson = prefs.getString("alarms_config", "");
+        if (alarmsJson == null || alarmsJson.isEmpty()) return false;
+        if (alarmId == null || alarmId.isEmpty()) return true;
+        try {
+            JSONArray arr = new JSONArray(alarmsJson);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.getJSONObject(i);
+                if (!alarmId.equals(obj.optString("id", ""))) continue;
+                if (!obj.optBoolean("enabled", true)) return false;
+                String kind = obj.optString("kind", "primary");
+                if ("snooze".equals(kind) && !snoozeEnabled) return false;
+                String currentTime = obj.optString("time", "");
+                if (alarmTime != null && !alarmTime.isEmpty() && !currentTime.isEmpty() && !alarmTime.equals(currentTime)) {
+                    return false;
+                }
+                return true;
+            }
+            return false;
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    public static boolean isIsoDayEnabled(String csv, int isoDay) {
         if (csv == null || csv.trim().isEmpty()) {
             return isoDay >= 1 && isoDay <= 5;
         }
