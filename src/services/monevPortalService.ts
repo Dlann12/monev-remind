@@ -193,6 +193,7 @@ interface MonevSyncPlugin {
     hour: number
     minute: number
     holidayOverrideDate?: string
+    holidayDatesCsv?: string
     workDaysCsv?: string
   }): Promise<void>
   syncNativeAlarmClocks(options: {
@@ -209,6 +210,8 @@ interface MonevSyncPlugin {
     timezone: string
     workDaysCsv?: string
     holidayOverrideDate?: string
+    holidayDatesCsv?: string
+    syncNationalHolidays?: boolean
     todayFilled?: boolean
     snoozeEnabled?: boolean
   }): Promise<{
@@ -1150,6 +1153,7 @@ export async function syncNativeAutoFillSchedule(
   options?: {
     timezone?: TimezoneLabel
     holidayOverrideDate?: string | null
+    holidayDatesCsv?: string
     workDays?: ReadonlyArray<number>
   }
 ): Promise<void> {
@@ -1163,6 +1167,7 @@ export async function syncNativeAutoFillSchedule(
     hour,
     minute,
     holidayOverrideDate: options?.holidayOverrideDate || '',
+    holidayDatesCsv: options?.holidayDatesCsv || '',
     workDaysCsv: (options?.workDays ?? [1, 2, 3, 4, 5]).join(',')
   }).catch(() => {})
 }

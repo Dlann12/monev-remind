@@ -7,6 +7,8 @@ import {
   seedInitialData
 } from '@/db/database'
 import {
+  buildHolidayDatesCsv,
+  stopNativeAlarmAudio,
   syncNativeAlarms,
   triggerImmediateAlert
 } from '@/services/capacitorBridge'
@@ -184,20 +186,28 @@ export function useMagangStore() {
   }
 
   async function syncAlarmsToDevice(): Promise<void> {
+    const holidayDatesCsv = buildHolidayDatesCsv(
+      schedule.value,
+      records.value,
+      todayRecord.value
+    )
     await syncNativeAlarms(
       alarms.value,
       schedule.value,
       todayRecord.value.status === 'terisi',
-      todayRecord.value
+      todayRecord.value,
+      records.value
     )
     await syncNativeAutoFillSchedule(
       schedule.value.autoFillAt2300,
       schedule.value.autoFillTime,
       {
         timezone: schedule.value.timezone,
-        holidayOverrideDate: todayRecord.value.isHolidayOverride
-          ? todayKey.value
-          : null,
+        holidayOverrideDate:
+          todayRecord.value.isHolidayOverride || todayRecord.value.status === 'libur'
+            ? todayKey.value
+            : null,
+        holidayDatesCsv,
         workDays: schedule.value.workDays
       }
     )
@@ -361,6 +371,7 @@ export function useMagangStore() {
           })
         }
         const autoTime = schedule.value.autoFillTime || '23:00'
+        await stopNativeAlarmAudio()
         if (!wasFilledBefore) {
           await syncAlarmsToDevice()
           await addNotification({

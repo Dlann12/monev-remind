@@ -44,7 +44,7 @@ import {
 } from '@/services/aiGeneratorService'
 import { escapeTelegramHtml } from '@/services/telegramService'
 import { aggregateReleaseDownloads } from '@/services/communityStatsService'
-import { toIanaTimezone } from '@/services/capacitorBridge'
+import { buildHolidayDatesCsv, toIanaTimezone } from '@/services/capacitorBridge'
 
 describe('Workday, holiday, 17:00 catch-up, and 23:00 auto-fill logic', () => {
   it('marks Monday-Friday as active workdays when not a holiday', () => {
@@ -930,6 +930,39 @@ describe('Offline Monev Auto-Generator', () => {
           null
         )
       ).toBe(true)
+    })
+
+    it('builds holiday dates CSV including national, synced, and manual holidays', () => {
+      const dec24 = new Date('2026-12-24T10:00:00+07:00')
+      const csvWithNational = buildHolidayDatesCsv(
+        { ...DEFAULT_SCHEDULE, syncNationalHolidays: true },
+        [
+          {
+            date: '2026-12-28',
+            status: 'libur',
+            filledAt: null,
+            isHolidayOverride: false
+          }
+        ],
+        {
+          date: '2026-12-24',
+          status: 'libur',
+          filledAt: null,
+          isHolidayOverride: true
+        },
+        dec24
+      )
+      expect(csvWithNational).toContain('2026-12-24')
+      expect(csvWithNational).toContain('2026-12-25')
+      expect(csvWithNational).toContain('2026-12-28')
+
+      const csvNoNational = buildHolidayDatesCsv(
+        { ...DEFAULT_SCHEDULE, syncNationalHolidays: false },
+        [],
+        null,
+        dec24
+      )
+      expect(csvNoNational).not.toContain('2026-12-25')
     })
   })
 })
